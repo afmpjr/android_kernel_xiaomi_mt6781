@@ -1,0 +1,34 @@
+# Xiaomi (`fleur`) — Servidor Debian 12 `arm64` + Docker
+
+> **Hardware:** Xiaomi Redmi Note 11S (`fleur`, MT6781, `arm64`, 5,6 GiB RAM) · **SSH:** `ssh fleur-debian` (`192.168.1.36:2222` ou ADB `:2224`) · **Data:** 2026-12-06
+
+## 1. Stacks em `/data/local/srv/` (`28` containers ativos · `0` em erro)
+
+| Stack | Diretório | Containers | URL / Acesso | Estado |
+| :--- | :--- | :---: | :--- | :--- |
+| **`rent`** | `/data/local/srv/rent` | 14 | `https://rent.scalarup.com` | **Ativo 24/7** (público via Cloudflare) |
+| **`edge`** | `/data/local/srv/edge` | 5 | `https://analytics.dev.localhost` (`:3000`), `traefik` (`:80/:443`), `cloudflared-scalarup` | **Ativo 24/7** |
+| **`wa-links`** | `/data/local/srv/wa-links` | 5 | `https://wa-links.dev.localhost` (`:8100`), `https://wa-links-api.dev.localhost` (`:8099`), `https://evolution.dev.localhost` (`:8089`) | **Ativo 24/7** |
+| **`kaneo`** | `/data/local/srv/kaneo` | 3 | `https://tasks.dev.localhost` (`:5173`), Postgres (`127.0.0.1:54320` via túnel) | **Ativo 24/7** |
+| **`monitor`** | `/data/local/srv/ai-gateways` | 1 | `shared_monitor` (`alert-all.sh` Telegram a cada 15 min) | **Ativo 24/7** |
+| **`marble`** | `/data/local/srv/marble` | 0 *(5 parados)* | `https://marble.dev.localhost`, `https://marble-web.dev.localhost`, `https://marble-api.dev.localhost` | **Cold standby** (`docker compose up -d`) |
+
+*(Os 3 gateways LLM `freelm-gateway`, `freelm-gateway-private` e `shared_freellmapi` foram desligados em 2026-12-06 via `stop-ai-gateways-keep-monitor.sh`.)*
+
+## 2. Regras Críticas do Kernel Android `4.19` (`fleur`)
+- **`netd` eBPF (`UID >= 10000` bloqueado):** processos que abrem sockets externos/rede (`realtime`, `wa-links`, `wa-links-web`, `cloudflared-scalarup`, `marble_backend`, `marble_queue`) precisam rodar com UID `< 10000` (ex.: `user: "1000:1000"` ou `www-data`).
+- **`overlay2` em imagem esparsa `ext4`:** `/var/lib/docker` roda sobre `/data/local/debian/var/lib/docker-data.img` (32 GiB `ext4`, `4K`, `--direct-io=on`), pois `overlayfs` falha sobre `f2fs` com `inlinecrypt`.
+- **Autostart no boot Android:** `/data/adb/service.d/99-fleur-debian.sh` -> `start-fleur-server.sh` (monta chroot em `unshare -m` + `pivot_root`, configura `ip rule`/`oem_fwd` e sobe `sshd`, `containerd`, `dockerd`).
+
+## 3. MOTD Cockpit & Prompt
+- Script dinâmico em `/etc/update-motd.d/10-xiaomi-status` ([10-xiaomi-status](10-xiaomi-status)), instalado via [install-xiaomi-motd.sh](install-xiaomi-motd.sh) e testado em PTY SSH real via [verify-xiaomi-motd.sh](verify-xiaomi-motd.sh).
+- `PrintMotd no` e `PrintLastLog no` em `/etc/ssh/sshd_config.d/99-fleur.conf`; Starship (`/root/.config/starship.toml`) mapeia `localhost -> xiaomi` sem alterar o hostname do Android.
+
+## 4. Índice dos Scripts (`phone-debian/`)
+- **Base / Boot:** `mount-debian.sh`, `setup-debian-docker.sh`, `start-fleur-server.sh`, `99-fleur-debian.sh`, `enter-debian.sh`, `verify-e2e.sh`, `fleur-status.sh`.
+- **Rent:** `sync-rent-staging.sh`, `up-rent-staging.sh`, `restore-rent-staging.sh`, `smoke-rent-staging.sh`, `sync-rent-prod-xiaomi.sh`, `sync-rent-storage-xattrs.sh`, `cutover-rent-to-xiaomi.sh`, `verify-rent-xiaomi.sh`, `verify-rent-e2e-browser.cjs`.
+- **WA-Links:** `sync-and-build-walinks-xiaomi.sh`, `cutover-walinks-to-xiaomi.sh`, `verify-walinks-xiaomi.sh`.
+- **Kaneo & Edge/Nomes:** `setup-and-cutover-kaneo-xiaomi.sh`, `xiaomi-kaneo-backup.sh`, `setup-and-cutover-umami-proxy-xiaomi.sh`, `configure-xiaomi-local-names.sh`, `verify-xiaomi-hostnames.sh`.
+- **Marble / Monitor / MOTD:** `setup-marble-xiaomi.sh`, `verify-marble-xiaomi.sh`, `stop-marble-xiaomi.sh`, `setup-ai-gateways-and-monitor-xiaomi.sh`, `verify-ai-gateways-xiaomi.sh`, `stop-ai-gateways-keep-monitor.sh`, `10-xiaomi-status`, `install-xiaomi-motd.sh`, `verify-xiaomi-motd.sh`.
+- **Android Host / Energia / Firewall / Updates:** `tune-android-server.sh` (desativa BT/NFC, ambient display, animações e 30 pacotes não essenciais no host LineageOS preservando Wi-Fi/NetworkStack/Telephony/MediaProvider), `98-fleur-battery-guard.sh` + `install-battery-guard.sh` (daemon Magisk `service.d` com histerese `60%–80%` via `/sys/class/power_supply/battery/charging_enabled`), `fleur-firewall.sh` + `install-fleur-firewall.sh` (chains `FLEUR-LAN-GUARD`/`FLEUR-LAN6-GUARD` em `INPUT` e `DOCKER-USER` liberando `wlan0` só para `192.168.1.61` e resgate SSH `:2222` por chave na sub-rede LAN), `xiaomi-update-watch.sh` + `install-xiaomi-update-watch.sh` (vigia semanal de atualizações APT/Claude/AGY/Docker com alerta no Telegram, zero auto-upgrade).
+- **Alfred, `kaneo-dispatch` & `asv` no Xiaomi:** `setup-alfred-cli-xiaomi.sh` (sincroniza `AGENTS.md`, 22 perfis `~/.claude/agents/`, `ai-memory/`, `scripts/` e `kaneo` CLI), `setup-alfred-app-xiaomi.sh` (build `arm64` enxuto `alfred-assistant` `:8030` + `alfred-llm-router` `:8031` sem `data/models` 2.6 GB), `install-alfred-routes-xiaomi.sh` (`https://alfred.dev.localhost` e público `/menu` via `rent.scalarup.com`), `alfred-telegram-bridge.py` (`typing` + recibo imediato + `360s`) + `start-alfred-bridges-xiaomi.sh` + `install-alfred-bridges-xiaomi.sh` (`alfred-telegram-bridge` e `alfred-slack-bridge` em `/root` chamando `agy`), `setup-kaneo-dispatch-xiaomi.sh` + `start-kaneo-dispatch-xiaomi.sh` (espelha repositórios em `/data/local/projects`, configura `mem-guard`, `finops_quota_collector` + `token-watch` + `kaneo-dispatch --watch --interval 60`), `setup-asv-xiaomi.sh` (instala `asv` e sincroniza `/data/local/ai-session-vault`).
