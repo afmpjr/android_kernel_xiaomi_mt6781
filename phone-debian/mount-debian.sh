@@ -1,5 +1,6 @@
 #!/system/bin/sh
 set -eu
+umask 022
 
 RF="/data/local/debian"
 TAR="/data/local/tmp/debian12-bookworm-arm64.tar.gz"
@@ -51,6 +52,8 @@ is_mounted "$RF/dev/shm"        || mount -t tmpfs -o rw,nosuid,nodev,size=256m t
 chmod 1777 "$RF/dev/shm"
 is_mounted "$RF/run"            || mount -t tmpfs -o rw,nosuid,nodev,size=128m tmpfs "$RF/run"
 mkdir -p "$RF/run/sshd"
+chown 0:0 "$RF/run/sshd"
+chmod 0755 "$RF/run/sshd"
 is_mounted "$RF/tmp"            || mount -t tmpfs -o rw,nosuid,nodev,size=512m tmpfs "$RF/tmp"
 is_mounted "$RF/sys/fs/cgroup"  || mount --bind /sys/fs/cgroup "$RF/sys/fs/cgroup"
 if [ -d /storage/emulated/0 ]; then
