@@ -7,12 +7,34 @@ RF="/data/local/debian"
 SCRIPT_DIR="/data/local/debian-scripts"
 GUARD="/usr/local/sbin/fleur-sshd-guard.sh"
 DEB_PATH="PATH=/usr/sbin:/usr/bin:/sbin:/bin"
+NOTIFY="/usr/local/sbin/fleur-boot-notify.py"
 
 install_guard() {
   mkdir -p "$RF/usr/local/sbin" &&
     cp "$SCRIPT_DIR/fleur-sshd-guard.sh" "$RF$GUARD" &&
     chmod 0755 "$RF$GUARD"
 }
+
+# One Telegram notice per boot. Detached on exit, so a failed boot is reported too
+# and a slow network never delays the boot. The notifier deduplicates by boot_id.
+notify_boot() {
+  rc=$?
+  cp "$SCRIPT_DIR/fleur-boot-notify.py" "$RF$NOTIFY" && chmod 0755 "$RF$NOTIFY" || return 0
+  pid="$(pidof dockerd 2>/dev/null | awk '{print $1}')" || pid=""
+  if [ -n "$pid" ]; then
+    enter="nsenter -t $pid -m --"
+  else
+    enter="chroot $RF"
+  fi
+  $enter /usr/bin/env -i HOME=/root "$DEB_PATH" \
+    TZ="$(getprop persist.sys.timezone)" \
+    FLEUR_BOOT_ID="$(cat /proc/sys/kernel/random/boot_id)" \
+    FLEUR_BOOT_EPOCH="$(awk '/^btime/ {print $2}' /proc/stat)" \
+    FLEUR_BOOT_RC="$rc" \
+    /bin/bash -c "setsid /usr/bin/python3 $NOTIFY </dev/null >>/var/log/fleur-boot-notify.log 2>&1 &" ||
+    echo "ERROR: could not launch fleur-boot-notify.py"
+}
+trap notify_boot EXIT
 
 # A running dockerd means the Debian namespace already exists. Do not remount from here.
 DOCKERD_PID="$(pidof dockerd 2>/dev/null | awk '{print $1}')" || DOCKERD_PID=""
