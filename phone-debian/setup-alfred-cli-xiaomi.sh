@@ -39,6 +39,8 @@ rsync -a --delete \
   --exclude='.venv' \
   /mnt/dados/projects/scripts/ "${SSH_HOST}:/root/projects/scripts/"
 
+# rsync -a keeps the workstation uid and modes; root executes these scripts
+ssh "${SSH_HOST}" 'chown -R 0:0 /root/projects/scripts && chmod -R go-w /root/projects/scripts'
 ssh "${SSH_HOST}" 'ln -sf /root/projects/scripts/kaneo-cli /root/.local/bin/kaneo
 ln -sf /root/projects/scripts/kaneo-psql /root/.local/bin/kaneo-psql
 ln -sf /root/projects/scripts/portfolio-scan /root/.local/bin/portfolio-scan

@@ -47,6 +47,7 @@ for k, v in overrides.items():
 env_path.write_text('\n'.join(filtered) + '\n', encoding='utf-8')
 PY
 chown -R 0:0 ${DST_DIR} /data/local/srv/second-brain
+chmod -R go-w ${DST_DIR}
 chmod 600 ${DST_DIR}/.env"
 
 echo "=== 3. Writing arm64 Dockerfile, lean requirements, and docker-compose.yml ==="

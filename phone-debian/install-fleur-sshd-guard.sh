@@ -3,11 +3,10 @@
 # without a reboot. Fails if dockerd restarts or the container count changes.
 set -euo pipefail
 
-SERIAL="${FLEUR_ADB_SERIAL:-SOCAAUSKL7WONBX8}"
 DIR="$(cd "$(dirname "$0")" && pwd)"
+. "$DIR/lib-fleur-adb.sh"
 DEST=/data/local/debian-scripts
 
-root() { adb -s "$SERIAL" shell "su -c '$1'"; }
 state() {
   root 'p=$(pidof dockerd); echo "dockerd=$p containers=$(nsenter -t $p -m -- /usr/bin/docker ps -q | wc -l)"'
 }
@@ -18,8 +17,7 @@ echo "before: $before"
 # Keep the first backup: a re-run must not overwrite the original scripts
 root "[ -d $DEST/backup ] || { mkdir $DEST/backup && cp -p $DEST/*.sh $DEST/backup/; }"
 for f in mount-debian.sh start-fleur-server.sh fleur-sshd-guard.sh; do
-  adb -s "$SERIAL" push "$DIR/$f" "/data/local/tmp/$f" >/dev/null
-  root "mv /data/local/tmp/$f $DEST/$f && chown 0:0 $DEST/$f && chmod 0755 $DEST/$f"
+  push_root "$DIR/$f" "$DEST/$f"
 done
 
 # Stop an older guard so the new version takes over
