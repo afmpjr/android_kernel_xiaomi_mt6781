@@ -15,6 +15,8 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 env = os.environ.get
 CONFIG_FILE = env("FLEUR_BOOT_NOTIFY_CONFIG", "/root/.config/alfred/telegram.env")
@@ -25,6 +27,8 @@ SETTLE_SEC = int(env("FLEUR_BOOT_NOTIFY_SETTLE_SEC", "300"))
 POLL_SEC = int(env("FLEUR_BOOT_NOTIFY_POLL_SEC", "10"))
 SEND_DEADLINE_SEC = int(env("FLEUR_BOOT_NOTIFY_SEND_DEADLINE_SEC", "3600"))
 MAX_LISTED = 15
+# Zone of whoever reads the notice; the system clock stays as it is.
+MESSAGE_TZ = env("FLEUR_BOOT_NOTIFY_TZ", "Europe/Dublin")
 
 
 def log(text):
@@ -94,9 +98,10 @@ def wait_for_services():
 
 def build_message(sshd, report, boot_epoch, boot_rc):
     ok = all_well(sshd, report) and boot_rc == 0
+    booted = datetime.fromtimestamp(boot_epoch, ZoneInfo(MESSAGE_TZ))
     lines = [
         "✅ Xiaomi fleur iniciado" if ok else "⚠️ Xiaomi fleur iniciado com problemas",
-        "Boot: " + time.strftime("%d/%m/%Y %H:%M (%Z)", time.localtime(boot_epoch)),
+        f"Boot: {booted:%d/%m/%Y %H:%M (%Z)}",
         "sshd: " + ("ativo" if sshd else "FORA DO AR"),
     ]
     if report is None:
