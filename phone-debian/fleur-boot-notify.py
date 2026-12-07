@@ -110,7 +110,7 @@ def build_message(sshd, report, boot_epoch, boot_rc):
             if len(problems) > MAX_LISTED:
                 lines.append(f"• e mais {len(problems) - MAX_LISTED}")
     if boot_rc:
-        lines.append(f"Script de boot saiu com erro {boot_rc} (/data/local/tmp/fleur-boot.log)")
+        lines.append(f"Script de boot saiu com erro {boot_rc} (/data/adb/fleur-boot.log)")
     return "\n".join(lines)
 
 

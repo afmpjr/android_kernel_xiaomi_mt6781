@@ -2,6 +2,8 @@
 # Magisk service.d autostart for Fleur Debian 12 + Docker + SSH server
 
 export PATH=/system/bin:/system/xbin:/vendor/bin
+# Magisk service.d runs with umask 000
+umask 022
 
 (
   i=0
@@ -14,5 +16,5 @@ export PATH=/system/bin:/system/xbin:/vendor/bin
   done
 
   echo "fleur_server" > /sys/power/wake_lock 2>/dev/null || true
-  /system/bin/sh /data/local/debian-scripts/start-fleur-server.sh > /data/local/tmp/fleur-boot.log 2>&1
+  /system/bin/sh /data/local/debian-scripts/start-fleur-server.sh > /data/adb/fleur-boot.log 2>&1
 ) &

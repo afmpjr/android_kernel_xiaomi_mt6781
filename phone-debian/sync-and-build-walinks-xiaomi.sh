@@ -17,7 +17,7 @@ tar -C "${SRC}" \
   --exclude='.pytest_cache' \
   --exclude='.ruff_cache' \
   --exclude='.env*' \
-  -czf - . | ssh fleur-debian "tar -xzf - -C '${DEST}/repo'"
+  -czf - . | ssh fleur-debian "tar -xzf - -C '${DEST}/repo' && chmod -R go-w '${DEST}/repo'"
 
 echo "2. Merging wa-links/.env + alfred/infra/.env into Xiaomi ${DEST}/.env (secrets protected)..."
 {

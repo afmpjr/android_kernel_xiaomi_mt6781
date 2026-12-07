@@ -3,7 +3,8 @@ set -eu
 umask 022
 
 RF="/data/local/debian"
-TAR="/data/local/tmp/debian12-bookworm-arm64.tar.gz"
+# Extracted as root: must not come from a directory the shell user can write
+TAR="/data/local/debian-scripts/debian12-bookworm-arm64.tar.gz"
 
 if [ ! -x "$RF/usr/bin/dpkg" ]; then
   if [ ! -f "$TAR" ]; then
@@ -50,7 +51,7 @@ mkdir -p "$RF/dev/pts" "$RF/dev/shm"
 is_mounted "$RF/dev/pts"        || mount --bind /dev/pts "$RF/dev/pts"
 is_mounted "$RF/dev/shm"        || mount -t tmpfs -o rw,nosuid,nodev,size=256m tmpfs "$RF/dev/shm"
 chmod 1777 "$RF/dev/shm"
-is_mounted "$RF/run"            || mount -t tmpfs -o rw,nosuid,nodev,size=128m tmpfs "$RF/run"
+is_mounted "$RF/run"            || mount -t tmpfs -o rw,nosuid,nodev,mode=0755,size=128m tmpfs "$RF/run"
 mkdir -p "$RF/run/sshd"
 chown 0:0 "$RF/run/sshd"
 chmod 0755 "$RF/run/sshd"

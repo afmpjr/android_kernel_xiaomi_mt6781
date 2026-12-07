@@ -78,7 +78,7 @@ ln -sf /root/projects/scripts/mem-guard /root/.local/bin/mem-guard
 ln -sf /root/projects/scripts/token-watch /root/.local/bin/token-watch
 ln -sf /root/projects/scripts/finops_quota_collector.py /root/.local/bin/finops-quota-collector
 ln -sf /root/projects/scripts/delivery-watch /root/.local/bin/delivery-watch
-chown -R 0:0 /data/local/projects /data/local/qa /root/.gitconfig /root/.config/mem-guard.json /root/.local/state'
+chown -R 0:0 /data/local/projects /data/local/qa /root/.gitconfig /root/.config/mem-guard.json /root/.local/state && chmod -R go-w /data/local/projects'
 
 echo "=== 4. Handover: stopping notebook kaneo-dispatch.service and migrating state ==="
 systemctl --user disable --now kaneo-dispatch.service || true
