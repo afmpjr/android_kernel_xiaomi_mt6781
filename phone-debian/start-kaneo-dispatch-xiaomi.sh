@@ -2,7 +2,7 @@
 set -euo pipefail
 
 export HOME="/root"
-export PATH="/root/.local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH="/root/.local/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PYTHONUNBUFFERED="1"
 
 PID_DIR="/run/kaneo-dispatch"
@@ -21,7 +21,7 @@ start_quota_loop() {
   fi
 
   setsid /bin/bash -c '
-    export HOME=/root PATH=/root/.local/bin:/usr/sbin:/usr/bin:/sbin:/bin PYTHONUNBUFFERED=1
+    export HOME=/root PATH=/root/.local/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin PYTHONUNBUFFERED=1
     while true; do
       /usr/bin/python3 /root/projects/scripts/finops_quota_collector.py >/var/log/finops-quota-collector.log 2>&1 || true
       /usr/bin/python3 /root/projects/scripts/token-watch >/var/log/token-watch.log 2>&1 || true

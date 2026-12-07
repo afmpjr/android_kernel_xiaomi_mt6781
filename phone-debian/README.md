@@ -1,8 +1,8 @@
 # Xiaomi (`fleur`) — Servidor Debian 12 `arm64` + Docker
 
-> **Hardware:** Xiaomi Redmi Note 11S (`fleur`, MT6781, `arm64`, 5,6 GiB RAM) · **SSH:** `ssh fleur-debian` (`192.168.1.36:2222` ou ADB `:2224`) · **Data:** 2026-12-06
+> **Hardware:** Xiaomi Redmi Note 11S (`fleur`, MT6781, `arm64`, 5,6 GiB RAM) · **SSH:** `ssh fleur-debian` (`192.168.1.36:2222` ou ADB `:2224`) · **Atualizado:** 2026-12-07
 
-## 1. Stacks em `/data/local/srv/` (`28` containers ativos · `0` em erro)
+## 1. Stacks em `/data/local/srv/` (`30` containers ativos · `0` em erro)
 
 | Stack | Diretório | Containers | URL / Acesso | Estado |
 | :--- | :--- | :---: | :--- | :--- |
@@ -10,6 +10,7 @@
 | **`edge`** | `/data/local/srv/edge` | 5 | `https://analytics.dev.localhost` (`:3000`), `traefik` (`:80/:443`), `cloudflared-scalarup` | **Ativo 24/7** |
 | **`wa-links`** | `/data/local/srv/wa-links` | 5 | `https://wa-links.dev.localhost` (`:8100`), `https://wa-links-api.dev.localhost` (`:8099`), `https://evolution.dev.localhost` (`:8089`) | **Ativo 24/7** |
 | **`kaneo`** | `/data/local/srv/kaneo` | 3 | `https://tasks.dev.localhost` (`:5173`), Postgres (`127.0.0.1:54320` via túnel) | **Ativo 24/7** |
+| **`alfred`** | `/data/local/srv/alfred` | 2 | `https://alfred.dev.localhost` (`:8030`), `alfred-llm-router` (`127.0.0.1:8031`), `/menu` público em `rent.scalarup.com` | **Ativo 24/7** |
 | **`monitor`** | `/data/local/srv/ai-gateways` | 1 | `shared_monitor` (`alert-all.sh` Telegram a cada 15 min) | **Ativo 24/7** |
 | **`marble`** | `/data/local/srv/marble` | 0 *(5 parados)* | `https://marble.dev.localhost`, `https://marble-web.dev.localhost`, `https://marble-api.dev.localhost` | **Cold standby** (`docker compose up -d`) |
 
@@ -31,4 +32,4 @@
 - **Kaneo & Edge/Nomes:** `setup-and-cutover-kaneo-xiaomi.sh`, `xiaomi-kaneo-backup.sh`, `setup-and-cutover-umami-proxy-xiaomi.sh`, `configure-xiaomi-local-names.sh`, `verify-xiaomi-hostnames.sh`.
 - **Marble / Monitor / MOTD:** `setup-marble-xiaomi.sh`, `verify-marble-xiaomi.sh`, `stop-marble-xiaomi.sh`, `setup-ai-gateways-and-monitor-xiaomi.sh`, `verify-ai-gateways-xiaomi.sh`, `stop-ai-gateways-keep-monitor.sh`, `10-xiaomi-status`, `install-xiaomi-motd.sh`, `verify-xiaomi-motd.sh`.
 - **Android Host / Energia / Firewall / Updates:** `tune-android-server.sh` (desativa BT/NFC, ambient display, animações e 30 pacotes não essenciais no host LineageOS preservando Wi-Fi/NetworkStack/Telephony/MediaProvider), `98-fleur-battery-guard.sh` + `install-battery-guard.sh` (daemon Magisk `service.d` com histerese `60%–80%` via `/sys/class/power_supply/battery/charging_enabled`), `fleur-firewall.sh` + `install-fleur-firewall.sh` (chains `FLEUR-LAN-GUARD`/`FLEUR-LAN6-GUARD` em `INPUT` e `DOCKER-USER` liberando `wlan0` só para `192.168.1.61` e resgate SSH `:2222` por chave na sub-rede LAN), `xiaomi-update-watch.sh` + `install-xiaomi-update-watch.sh` (vigia semanal de atualizações APT/Claude/AGY/Docker com alerta no Telegram, zero auto-upgrade).
-- **Alfred, `kaneo-dispatch` & `asv` no Xiaomi:** `setup-alfred-cli-xiaomi.sh` (sincroniza `AGENTS.md`, 22 perfis `~/.claude/agents/`, `ai-memory/`, `scripts/` e `kaneo` CLI), `setup-alfred-app-xiaomi.sh` (build `arm64` enxuto `alfred-assistant` `:8030` + `alfred-llm-router` `:8031` sem `data/models` 2.6 GB), `install-alfred-routes-xiaomi.sh` (`https://alfred.dev.localhost` e público `/menu` via `rent.scalarup.com`), `alfred-telegram-bridge.py` (`typing` + recibo imediato + `360s`) + `start-alfred-bridges-xiaomi.sh` + `install-alfred-bridges-xiaomi.sh` (`alfred-telegram-bridge` e `alfred-slack-bridge` em `/root` chamando `agy`), `setup-kaneo-dispatch-xiaomi.sh` + `start-kaneo-dispatch-xiaomi.sh` (espelha repositórios em `/data/local/projects`, configura `mem-guard`, `finops_quota_collector` + `token-watch` + `kaneo-dispatch --watch --interval 60`), `setup-asv-xiaomi.sh` (instala `asv` e sincroniza `/data/local/ai-session-vault`).
+- **Alfred, `kaneo-dispatch` & `asv` no Xiaomi:** `setup-alfred-cli-xiaomi.sh` (sincroniza `AGENTS.md`, 22 perfis `~/.claude/agents/`, `ai-memory/`, `scripts/` e `kaneo` CLI), `setup-alfred-app-xiaomi.sh` (build `arm64` enxuto `alfred-assistant` `:8030` + `alfred-llm-router` `:8031` sem `data/models` 2.6 GB), `install-alfred-routes-xiaomi.sh` (`https://alfred.dev.localhost` e público `/menu` via `rent.scalarup.com`), `alfred-telegram-bridge.py` (`typing` + recibo imediato + `360s`) + `start-alfred-bridges-xiaomi.sh` + `install-alfred-bridges-xiaomi.sh` (`alfred-telegram-bridge` e `alfred-slack-bridge` em `/root` chamando `agy`), `setup-kaneo-dispatch-xiaomi.sh` + `start-kaneo-dispatch-xiaomi.sh` (espelha repositórios em `/data/local/projects`, configura `mem-guard`, `finops_quota_collector` + `token-watch` + `kaneo-dispatch --watch --interval 60`), `setup-asv-xiaomi.sh` (instala `asv` e sincroniza `/data/local/ai-session-vault`), `setup-dev-toolchain-xiaomi.sh` (`make`, `libatomic1`, `Node v26.13.1`, `npm 11.20.0`, `Bun 1.4.2`).
