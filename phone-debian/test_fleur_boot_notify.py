@@ -38,6 +38,14 @@ class ReportTest(unittest.TestCase):
         for args in ((False, (1, 1, []), 0, 0), (True, None, 0, 0), (True, (1, 1, []), 0, 1)):
             self.assertTrue(notify.build_message(*args).startswith("⚠️"), args)
 
+    def test_boot_time_is_dublin_time(self):
+        for epoch, expected in (
+            (1768478400, "Boot: 15/01/2026 12:00 (GMT)"),
+            (1784113200, "Boot: 15/07/2026 12:00 (IST)"),
+        ):
+            message = notify.build_message(True, (1, 1, []), epoch, 0)
+            self.assertIn(expected, message.splitlines())
+
 
 class MainTest(unittest.TestCase):
     def setUp(self):
