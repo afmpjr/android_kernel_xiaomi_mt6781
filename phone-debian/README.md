@@ -20,6 +20,7 @@
 - **`netd` eBPF (`UID >= 10000` bloqueado):** processos que abrem sockets externos/rede (`realtime`, `wa-links`, `wa-links-web`, `cloudflared-scalarup`, `marble_backend`, `marble_queue`) precisam rodar com UID `< 10000` (ex.: `user: "1000:1000"` ou `www-data`).
 - **`overlay2` em imagem esparsa `ext4`:** `/var/lib/docker` roda sobre `/data/local/debian/var/lib/docker-data.img` (32 GiB `ext4`, `4K`, `--direct-io=on`), pois `overlayfs` falha sobre `f2fs` com `inlinecrypt`.
 - **Autostart no boot Android:** `/data/adb/service.d/99-fleur-debian.sh` -> `start-fleur-server.sh` (monta chroot em `unshare -m` + `pivot_root`, configura `ip rule`/`oem_fwd` e sobe `sshd`, `containerd`, `dockerd`).
+- **Supervisão do SSH:** `fleur-sshd-guard.sh` religa só o `sshd` (a cada 30 s; log em `/var/log/fleur-sshd-guard.log`). Com o Docker saudável, `start-fleur-server.sh` nunca reinicia `dockerd`/`containerd`. Instalação sem reboot: `./install-fleur-sshd-guard.sh`.
 
 ## 3. MOTD Cockpit & Prompt
 - Script dinâmico em `/etc/update-motd.d/10-xiaomi-status` ([10-xiaomi-status](10-xiaomi-status)), instalado via [install-xiaomi-motd.sh](install-xiaomi-motd.sh) e testado em PTY SSH real via [verify-xiaomi-motd.sh](verify-xiaomi-motd.sh).

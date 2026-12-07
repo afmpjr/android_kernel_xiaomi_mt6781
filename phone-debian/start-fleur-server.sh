@@ -1,10 +1,30 @@
 #!/system/bin/sh
 set -eu
+# Magisk service.d runs with umask 000; daemons and directories must not inherit it.
+umask 022
 
 RF="/data/local/debian"
 SCRIPT_DIR="/data/local/debian-scripts"
+GUARD="/usr/local/sbin/fleur-sshd-guard.sh"
+DEB_PATH="PATH=/usr/sbin:/usr/bin:/sbin:/bin"
 
-sh "$SCRIPT_DIR/mount-debian.sh"
+install_guard() {
+  mkdir -p "$RF/usr/local/sbin" &&
+    cp "$SCRIPT_DIR/fleur-sshd-guard.sh" "$RF$GUARD" &&
+    chmod 0755 "$RF$GUARD"
+}
+
+# A running dockerd means the Debian namespace already exists. Do not remount from here.
+DOCKERD_PID="$(pidof dockerd 2>/dev/null | awk '{print $1}')" || DOCKERD_PID=""
+in_debian() {
+  nsenter -t "$DOCKERD_PID" -m -- /usr/bin/env -i "$DEB_PATH" "$@"
+}
+DOCKER_HEALTHY=0
+if [ -n "$DOCKERD_PID" ] && in_debian docker info >/dev/null 2>&1; then
+  DOCKER_HEALTHY=1
+else
+  sh "$SCRIPT_DIR/mount-debian.sh"
+fi
 
 # Fix Android policy routing & oem_fwd so Docker bridge traffic (docker0 / br-*) forwards via wlan0
 echo 1 > /proc/sys/net/ipv4/ip_forward
@@ -16,15 +36,23 @@ iptables -C oem_fwd -o docker0 -j ACCEPT 2>/dev/null || iptables -I oem_fwd -o d
 iptables -C oem_fwd -i br-+ -j ACCEPT 2>/dev/null || iptables -I oem_fwd -i br-+ -j ACCEPT
 iptables -C oem_fwd -o br-+ -j ACCEPT 2>/dev/null || iptables -I oem_fwd -o br-+ -j ACCEPT
 
-# If Debian sshd + dockerd are already running, verify & exit cleanly
-if pgrep -f "/usr/sbin/sshd -f /etc/ssh/sshd_config" >/dev/null 2>&1 && \
-   chroot "$RF" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin docker info >/dev/null 2>&1; then
-  echo "=== Already Running ==="
-  chroot "$RF" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin docker version --format "{{.Server.Version}}"
-  exit 0
+# Healthy Docker: only look after sshd, never restart production because of it
+if [ "$DOCKER_HEALTHY" = 1 ]; then
+  echo "=== Docker already running ==="
+  install_guard || echo "ERROR: could not install fleur-sshd-guard.sh"
+  SSHD_RC=0
+  in_debian "$GUARD" --once || SSHD_RC=$?
+  [ "$SSHD_RC" = 0 ] || echo "ERROR: sshd is down (rc=$SSHD_RC), see /var/log/sshd.log"
+  in_debian /bin/bash -c "setsid $GUARD --daemon </dev/null >>/var/log/fleur-sshd-guard.log 2>&1 &"
+  in_debian docker version --format "{{.Server.Version}}"
+  exit "$SSHD_RC"
 fi
 
-# Clean any leftover daemon processes before launching clean pivot_root namespace
+install_guard || echo "ERROR: could not install fleur-sshd-guard.sh"
+
+# Docker is down or unresponsive: clean leftovers before launching a new namespace.
+# The guard goes first so it cannot revive sshd in the old namespace.
+pkill -f "fleur-sshd-guard.sh --daemon" 2>/dev/null || true
 pkill -f "/usr/sbin/sshd -f /etc/ssh/sshd_config" 2>/dev/null || true
 pkill -x dockerd 2>/dev/null || true
 pkill -x containerd 2>/dev/null || true
@@ -43,9 +71,12 @@ unshare -m /system/bin/sh -c '
     /bin/bash -c '\''
       umount -l /.old_root 2>/dev/null || true
       mount --make-rshared / 2>/dev/null || true
-      mkdir -p /run/sshd /var/log
+      umask 022
+      mkdir -p /var/log
 
-      /usr/sbin/sshd -f /etc/ssh/sshd_config </dev/null >/var/log/sshd.log 2>&1
+      # A failing sshd is reported but must not stop Docker from starting
+      /usr/local/sbin/fleur-sshd-guard.sh --once || echo "ERROR: sshd is down (rc=$?), see /var/log/sshd.log"
+      setsid /usr/local/sbin/fleur-sshd-guard.sh --daemon </dev/null >>/var/log/fleur-sshd-guard.log 2>&1 &
 
       rm -f /run/containerd/containerd.pid /run/containerd/containerd.sock
       nohup containerd </dev/null >/var/log/containerd.log 2>&1 &
