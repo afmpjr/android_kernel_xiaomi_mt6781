@@ -21,6 +21,7 @@
 - **`overlay2` em imagem esparsa `ext4`:** `/var/lib/docker` roda sobre `/data/local/debian/var/lib/docker-data.img` (32 GiB `ext4`, `4K`, `--direct-io=on`), pois `overlayfs` falha sobre `f2fs` com `inlinecrypt`.
 - **Autostart no boot Android:** `/data/adb/service.d/99-fleur-debian.sh` -> `start-fleur-server.sh` (monta chroot em `unshare -m` + `pivot_root`, configura `ip rule`/`oem_fwd` e sobe `sshd`, `containerd`, `dockerd`).
 - **Supervisão do SSH:** `fleur-sshd-guard.sh` religa só o `sshd` (a cada 30 s; log em `/var/log/fleur-sshd-guard.log`). Com o Docker saudável, `start-fleur-server.sh` nunca reinicia `dockerd`/`containerd`. Instalação sem reboot: `./install-fleur-sshd-guard.sh`.
+- **Aviso de boot no Telegram:** `fleur-boot-notify.py` envia pelo bot do Alfred (`/root/.config/alfred/telegram.env`) uma mensagem por `boot_id`: hora local, `sshd`, containers rodando/esperados (restart policy diferente de `no`) e os não saudáveis. Espera até 5 min pelos serviços e tenta enviar por até 1 h; log em `/var/log/fleur-boot-notify.log`. Instalação sem reboot: `./install-fleur-boot-notify.sh`; testes: `python3 -B test_fleur_boot_notify.py`.
 
 ## 3. MOTD Cockpit & Prompt
 - Script dinâmico em `/etc/update-motd.d/10-xiaomi-status` ([10-xiaomi-status](10-xiaomi-status)), instalado via [install-xiaomi-motd.sh](install-xiaomi-motd.sh) e testado em PTY SSH real via [verify-xiaomi-motd.sh](verify-xiaomi-motd.sh).
