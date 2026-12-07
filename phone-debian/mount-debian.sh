@@ -57,8 +57,11 @@ chown 0:0 "$RF/run/sshd"
 chmod 0755 "$RF/run/sshd"
 is_mounted "$RF/tmp"            || mount -t tmpfs -o rw,nosuid,nodev,size=512m tmpfs "$RF/tmp"
 is_mounted "$RF/sys/fs/cgroup"  || mount --bind /sys/fs/cgroup "$RF/sys/fs/cgroup"
-if [ -d /storage/emulated/0 ]; then
-  is_mounted "$RF/sdcard" || mount --bind /storage/emulated/0 "$RF/sdcard" || true
+# Android shared storage. /storage/emulated/0 is still an empty tmpfs this early in
+# the boot, so bind the backing directory. A failure here must never stop the boot.
+MEDIA="/data/media/0"
+if [ -d "$MEDIA" ] && [ "$(stat -c %d:%i "$MEDIA")" != "$(stat -c %d:%i "$RF/sdcard")" ]; then
+  mount --bind "$MEDIA" "$RF/sdcard" || echo "WARN: could not mount $MEDIA on $RF/sdcard"
 fi
 if ! is_mounted "$RF/var/lib/docker"; then
   rm -rf "$RF/var/lib/docker"/*
