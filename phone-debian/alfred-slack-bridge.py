@@ -19,6 +19,7 @@ import websockets
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import alfred_claude_engine as claude_engine  # noqa: E402
+import alfred_tools  # noqa: E402
 from approval_core import (
     ApprovalGate,
     ApprovalManager,
@@ -774,12 +775,18 @@ class SlackBridgeListener:
         await self.post_message(channel_id, reply)
 
     async def send_approval_card(self, channel_id: str, action_id: str, command: str) -> bool:
-        """Post the exact command (no markdown conversion) followed by the buttons."""
-        # Slack caps a block at 3000 characters and a fence would be broken by ```.
-        if len(command) > 2800 or "```" in command:
+        """Post the plain-language summary, the exact command and the buttons."""
+        summary, marker, exact = command.partition(alfred_tools.COMMAND_MARKER)
+        if not marker:
             return False
-        blocks = render_approval_card(action_id, "Alfred", "Ação que exige aprovação", command,
+        # Otherwise Slack renders <...> as links or mentions instead of showing it.
+        exact = exact.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        # Slack caps a block at 3000 characters and a fence would be broken by ```.
+        if len(summary) > 3000 or len(exact) > 2800 or "```" in exact:
+            return False
+        blocks = render_approval_card(action_id, "Alfred", "Ação que exige aprovação", exact,
                                       ttl=int(self.gate.ttl))
+        blocks.insert(1, {"type": "section", "text": {"type": "plain_text", "text": summary}})
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.post("https://slack.com/api/chat.postMessage", headers=self._headers_bot(),
                                      json={"channel": channel_id, "text": "Aprovação necessária",

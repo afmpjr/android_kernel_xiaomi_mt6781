@@ -52,6 +52,12 @@ Claude has no shell or file tool of its own. Every action goes through `alfred_t
   `curl`, shell expansions and globs.
 - **Refused:** reading secret files, process environments and private Android app data.
 
+The card restates, in Portuguese, the action, target, effect and whether it can be undone
+(from fixed rules in `alfred_policy.describe`), then Claude's own understanding and declared
+origin, the content read earlier in that message, and the exact command. A call that needs
+approval without `understanding` and `origin` is refused. The declared origin is Claude's
+word; the list of content read is observed by the bridge.
+
 Slack accepts only the IDs in `ANTONIO_USER_IDS` (`slack.env`); empty means nobody.
 Audit: `/var/log/alfred-audit.log` (JSON lines).
 

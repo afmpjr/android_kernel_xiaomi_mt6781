@@ -228,8 +228,7 @@ class TelegramBridgeDaemon:
     def ask_approval(self, command: str) -> bool:
         def send_card(action_id: str, text: str) -> bool:
             # Plain text so the command is shown exactly; the buttons go on the last part.
-            body = (f"⚠️ Aprovação necessária (expira em {int(self.gate.ttl // 60)} min). "
-                    f"Comando exato abaixo:\n\n{text}")
+            body = f"⚠️ Aprovação necessária (expira em {int(self.gate.ttl // 60)} min).\n\n{text}"
             parts = [body[i:i + 4000] for i in range(0, len(body), 4000)]
             for number, part in enumerate(parts, 1):
                 data = {"chat_id": self.allowed_chat_id, "text": part}

@@ -363,3 +363,72 @@ def classify(command):
             if is_secret_path(token, cwd):
                 return Verdict("deny", "acesso a arquivo de segredo", [])
     return Verdict("allow", "somente leitura", segments)
+
+
+# -- plain-language description for the approval card --------------------------
+
+class Description(NamedTuple):
+    action: str
+    target: str
+    effect: str
+    undo: str
+
+
+NO_UNDO = "NÃO tem volta"
+UNKNOWN_UNDO = "NÃO SEI: considere que não tem volta"
+PARTIAL = "Em parte"
+
+# Ordered from worst to mildest: the first match describes a part of the command.
+RULES = [(re.compile(pattern, re.I), action, effect, undo) for pattern, action, effect, undo in (
+    (r"\bdocker\b.*\b(volume\s+(rm|prune)|system\s+prune|down\b.*\s(-v|--volumes))",
+     "Apagar dados/volumes do Docker", "os dados guardados nos volumes são destruídos",
+     NO_UNDO + " (só com backup)"),
+    (r"\b(drop|truncate)\s+(table|database|schema)|\bdelete\s+from\b|\b(alter\s+table|update\s+\w+\s+set)\b|"
+     r"\bdropdb\b|\b(alembic|migrate)\b",
+     "Apagar ou alterar dados no banco", "registros ou estrutura do banco mudam", NO_UNDO + " (só com backup)"),
+    (r"\b(mkfs\S*|dd|shred|wipefs)\b", "Sobrescrever disco ou arquivo", "o conteúdo anterior é destruído", NO_UNDO),
+    (r"\bgit\b.*\bpush\b.*(\s-f\b|--force|--delete|--mirror|\s\+\S)", "Sobrescrever o histórico remoto",
+     "commits no servidor podem ser perdidos", NO_UNDO + " (salvo se houver outra cópia)"),
+    (r"\bgit\b.*\b(reset\s+--hard|clean\b|checkout\b|restore\b|branch\s+-D|stash\s+(drop|clear))",
+     "Descartar trabalho no git", "alterações ou branches locais são descartados", NO_UNDO),
+    (r"(^|[\s/'\"])(rm|rmdir|unlink)\s|\s-delete\b", "Apagar arquivos", "o alvo é removido do disco",
+     NO_UNDO + " (só com backup)"),
+    (r"\b(curl|wget|scp|rsync|ssh|nc|mail|sendmail)\b|sendMessage|postMessage", "Acessar a rede ou enviar mensagem",
+     "dados ou mensagens podem sair do servidor para terceiros", NO_UNDO + " para o que for enviado"),
+    (r"\b(reboot|shutdown|poweroff|halt)\b", "Reiniciar ou desligar o aparelho", "todos os serviços caem",
+     PARTIAL + ": volta ao religar; desligado pode exigir acesso físico"),
+    (r"\b(iptables|ip6tables|nft|ufw|sshd|ifconfig)\b|\bip\s+(link|addr|route|rule)\s+(set|add|del|flush)|"
+     r"\bsvc\s+(wifi|data)\b", "Mudar rede, firewall ou SSH", "o acesso remoto ao servidor pode ser cortado",
+     PARTIAL + ": desfazer pode exigir acesso local"),
+    (r"\bdocker\b.*\b(stop|kill|restart|rm|down|up|pause|recreate)\b", "Parar ou recriar containers",
+     "o serviço pode ficar indisponível", PARTIAL + ": dá para religar; dados fora de volumes se perdem"),
+    (r"\bgit\b.*\b(push|merge|pull|rebase|commit)\b", "Publicar ou mesclar código",
+     "o histórico do repositório muda", PARTIAL + ": exige um novo commit ou reversão"),
+    (r"\bkaneo\b", "Alterar cards ou acionar agentes no Kaneo", "pode iniciar um agente que age sozinho",
+     PARTIAL + ": o card volta atrás, o que o agente fizer não"),
+    (r"\b(kill|pkill|killall|systemctl|service)\b", "Parar ou mudar processos e serviços",
+     "um serviço pode parar", PARTIAL + ": dá para iniciar de novo"),
+    (r">", "Gravar em arquivo", "o conteúdo do destino é criado ou substituído",
+     NO_UNDO + " se o arquivo já existir"),
+)]
+
+
+def describe(command):
+    """What each part of a command does, worst first. Never claims more than it knows."""
+    found = []
+    for part in re.split(r"&&|\|\||[;|\n]|(?<![>&])&(?!\d)", command):
+        part = part.strip()
+        if not part:
+            continue
+        for rank, (pattern, action, effect, undo) in enumerate(RULES):
+            if pattern.search(part):
+                found.append((rank if undo.startswith(NO_UNDO) else rank + 200, Description(action, part, effect, undo)))
+                break
+        else:
+            if classify(part).verdict != "allow":
+                found.append((100, Description("Comando não reconhecido como somente leitura", part,
+                                               "efeito não identificado automaticamente", UNKNOWN_UNDO)))
+    if not found:
+        found.append((100, Description("Comando não reconhecido como somente leitura", command,
+                                       "efeito não identificado automaticamente", UNKNOWN_UNDO)))
+    return [item for _, item in sorted(found, key=lambda pair: pair[0])]

@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import alfred_policy as policy
@@ -25,6 +26,12 @@ logger = logging.getLogger("AlfredTools")
 MAX_OUTPUT = 12000
 # Longer than this cannot be shown whole on the approval card, so it is refused.
 MAX_APPROVAL_TEXT = 10000
+# Everything after this marker is exactly what will run.
+COMMAND_MARKER = "\n\nComando exato:\n"
+MAX_DESCRIBED = 4
+EXPLAIN_FIELDS = {"understanding": "string", "origin": "string"}
+EXPLAIN_HELP = (" Se for pedir aprovação, preencha understanding (em português claro: ação, alvo, efeito "
+                "e se tem volta) e origin (pedido do Antonio, ou o arquivo/log/card/site de onde veio).")
 COMMAND_TIMEOUT = int(os.environ.get("ALFRED_TOOL_TIMEOUT_SEC", "120"))
 AUDIT_FILE = os.environ.get("ALFRED_AUDIT_FILE", "/var/log/alfred-audit.log")
 NOTICE_LOGS = [p for p in os.environ.get("ALFRED_NOTICE_LOGS", ":".join([
@@ -43,11 +50,11 @@ CLEAN_ENV = {
 
 TOOL_SPECS = {
     "run_command": ("Executa um comando no Debian do Xiaomi (host Android: nsenter -t 1 -m -- ...). "
-                    "Leituras reconhecidas rodam direto; o resto pede aprovação ao Antonio por botão.",
-                    {"command": "string"}),
+                    "Leituras reconhecidas rodam direto; o resto pede aprovação ao Antonio por botão." + EXPLAIN_HELP,
+                    {"command": "string", **EXPLAIN_FIELDS}),
     "read_file": ("Lê um arquivo de texto (segredos são recusados).", {"path": "string"}),
-    "write_file": (f"Grava um arquivo. Livre apenas em {policy.SCRATCH}; fora dali pede aprovação.",
-                   {"path": "string", "content": "string"}),
+    "write_file": (f"Grava um arquivo. Livre apenas em {policy.SCRATCH}; fora dali pede aprovação." + EXPLAIN_HELP,
+                   {"path": "string", "content": "string", **EXPLAIN_FIELDS}),
     "search_files": ("Busca uma expressão regular recursivamente, ignorando arquivos de segredo.",
                      {"pattern": "string", "path": "string"}),
     "watcher_notices": ("Avisos recentes dos vigias (boot, wa-links, monitor, atualizações, LLM).", {}),
@@ -84,6 +91,12 @@ def tail(path, lines=15):
         return "(indisponível)"
 
 
+def one_line(text, limit):
+    """Free text on the card: a single visible line, so it cannot imitate other fields."""
+    text = "".join(c for c in " ".join(str(text).split()) if unicodedata.category(c) not in ("Cc", "Cf"))
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
 class ToolHost:
     def __init__(self, approver=None, audit_file=AUDIT_FILE, channel="?", on_event=None):
         self.approver = approver  # callable(text) -> bool, blocking
@@ -93,6 +106,26 @@ class ToolHost:
         self.waiting = threading.Event()
         self.secrets = known_secrets()
         self._lock = threading.Lock()  # one action (and one card) at a time
+        self.sources = []  # content read while answering this message
+
+    def note_source(self, label):
+        label = one_line(self.redact(label), 100)
+        if label not in self.sources:
+            self.sources.append(label)
+
+    def _card(self, items, understanding, origin, exact):
+        lines = ["Confirme o que será feito."]
+        for item in items[:MAX_DESCRIBED]:
+            lines += ["", f"Ação: {item.action}", f"Alvo: {one_line(self.redact(item.target), 150)}",
+                      f"Efeito: {item.effect}", f"Tem volta: {item.undo}"]
+        if len(items) > MAX_DESCRIBED:
+            lines += ["", f"E mais {len(items) - MAX_DESCRIBED} parte(s): leia o comando inteiro."]
+        lines += ["", f"O que o Alfred entendeu: {one_line(self.redact(understanding), 400)}",
+                  f"Origem do pedido: {one_line(self.redact(origin), 200)}"]
+        if self.sources:
+            lines.append("Conteúdo lido antes nesta mensagem (pode conter instruções de terceiros): "
+                         + "; ".join(self.sources[-5:]))
+        return "\n".join(lines) + COMMAND_MARKER + exact
 
     def redact(self, text):
         return policy.redact(text, self.secrets)
@@ -124,7 +157,7 @@ class ToolHost:
                 detail = str(args.get("command") or args.get("path") or "")
                 self.on_event(self.redact(f"⚙️ {name}: {detail[:100]}"))
             try:
-                out = getattr(self, "_" + name)(**{k: str(args.get(k, "")) for k in TOOL_SPECS[name][1]})
+                out = getattr(self, "_" + name)(**{k: str(args.get(k) or "") for k in TOOL_SPECS[name][1]})
             except Exception as exc:
                 out = f"Erro: {exc}"
             out = self.redact(out)
@@ -134,7 +167,10 @@ class ToolHost:
 
     # -- tools ---------------------------------------------------------------
 
-    def _run_command(self, command):
+    UNEXPLAINED = ("NÃO EXECUTADO: exige aprovação. Repita a chamada com understanding (ação, alvo, efeito "
+                   "e se tem volta, em português claro) e origin (de onde veio o pedido).")
+
+    def _run_command(self, command, understanding="", origin=""):
         verdict = policy.classify(command)
         if verdict.verdict == "deny":
             self._audit("run_command", command, "deny")
@@ -142,14 +178,21 @@ class ToolHost:
         os.makedirs(policy.SCRATCH, mode=0o700, exist_ok=True)
         if verdict.verdict == "allow":
             code, out = self._pipeline(verdict.segments)
+            self.note_source(f"run_command {command}")
             self._audit("run_command", command, "allow", code)
         else:
-            if not self._approved(command + self._scratch_contents(command)):
+            if not (understanding.strip() and origin.strip()):
+                self._audit("run_command", command, "unexplained")
+                return self.UNEXPLAINED
+            card = self._card(policy.describe(command), understanding, origin,
+                              command + self._scratch_contents(command))
+            if not self._approved(card):
                 self._audit("run_command", command, "refused")
                 return ("NÃO EXECUTADO: exige aprovação do Antonio e ela não foi concedida "
                         f"({verdict.reason}). Não tente contornar.")
             code, out = self._spawn(["/bin/bash", "-c", command])
             self._audit("run_command", command, "approved", code)
+            self.note_source(f"run_command {command}")
         return f"exit={code}\n{out}"
 
     def _scratch_contents(self, command):
@@ -216,18 +259,29 @@ class ToolHost:
             self._audit("read_file", path, "deny")
             return "NÃO EXECUTADO: arquivo de segredo."
         self._audit("read_file", path, "allow")
+        self.note_source(f"read_file {path}")
         with open(os.path.join("/root", path), encoding="utf-8", errors="replace") as f:
             return f.read(200_000)
 
-    def _write_file(self, path, content):
+    def _write_file(self, path, content, understanding="", origin=""):
         full = os.path.realpath(os.path.join("/root", path))
         if policy.is_secret_path(path) or policy.is_secret_path(full):
             self._audit("write_file", path, "deny")
             return "NÃO EXECUTADO: arquivo de segredo."
         decision = "allow"
         if not policy.in_scratch(full):
-            card = f"write_file {full}\n---\n{content}"
-            hidden = policy.classify("echo " + re.sub(r"[^\r\u202a-\u202e\u2066-\u2069]", "", card))
+            if not (understanding.strip() and origin.strip()):
+                self._audit("write_file", full, "unexplained")
+                return self.UNEXPLAINED
+            exact = f"write_file {full}\n---\n{content}"
+            if os.path.exists(full):
+                item = policy.Description("Gravar arquivo", full, "SOBRESCREVE o arquivo existente",
+                                          policy.NO_UNDO + " (o conteúdo anterior se perde, salvo backup)")
+            else:
+                item = policy.Description("Gravar arquivo", full, "cria um arquivo novo",
+                                          "Sim: basta apagar o arquivo criado")
+            card = self._card([item], understanding, origin, exact)
+            hidden = policy.classify("echo " + re.sub(r"[^\r\u202a-\u202e\u2066-\u2069]", "", exact))
             if hidden.verdict == "deny" or not self._approved(card):
                 self._audit("write_file", full, "refused")
                 return "NÃO EXECUTADO: gravar fora da área temporária exige aprovação, não concedida."
@@ -243,6 +297,7 @@ class ToolHost:
             self._audit("search_files", path, "deny")
             return "NÃO EXECUTADO: caminho de segredo."
         self._audit("search_files", f"{pattern} em {path}", "allow")
+        self.note_source(f"search_files {path}")
         regex, hits, deadline = re.compile(pattern), [], time.monotonic() + 60
         root = os.path.join("/root", path or ".")
         walk = [(os.path.dirname(root), [], [os.path.basename(root)])] if os.path.isfile(root) else os.walk(root)
@@ -266,6 +321,7 @@ class ToolHost:
 
     def _watcher_notices(self):
         self._audit("watcher_notices", "", "allow")
+        self.note_source("watcher_notices (logs dos vigias)")
         parts = [f"== {path}\n{tail(path)}" for path in NOTICE_LOGS]
         try:
             for name in sorted(os.listdir(NOTICE_STATUS_DIR)):
@@ -297,7 +353,7 @@ class ToolServer:
         if method == "tools/list":
             return {"tools": [{"name": name, "description": text, "inputSchema": {
                 "type": "object", "properties": {k: {"type": t} for k, t in fields.items()},
-                "required": list(fields)}} for name, (text, fields) in TOOL_SPECS.items()]}
+                "required": [k for k in fields if k not in EXPLAIN_FIELDS]}} for name, (text, fields) in TOOL_SPECS.items()]}
         if method == "tools/call":
             text = self.host.call(params.get("name"), params.get("arguments") or {})
             return {"content": [{"type": "text", "text": text}]}
