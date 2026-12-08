@@ -1,6 +1,6 @@
-#!/home/afmpjr/Work/alfred/.venv/bin/python
+#!/usr/bin/env python3
 """Alfred Slack Bridge (Decisão 51)
-Ponte resiliente e desacoplada entre o Slack e o Antigravity CLI (agy).
+Ponte resiliente e desacoplada entre o Slack e o Claude Code (API da Anthropic).
 Executa Socket Mode do Slack no host e canaliza mensagens para sessões persistidas do Alfred.
 """
 
@@ -9,9 +9,7 @@ import json
 import logging
 import os
 import re
-import shutil
 import signal
-import subprocess
 import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
@@ -20,6 +18,7 @@ import httpx
 import websockets
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import alfred_claude_engine as claude_engine  # noqa: E402
 from approval_core import (
     ApprovalManager,
     DEFAULT_ANTONIO_SLACK_IDS,
@@ -35,8 +34,6 @@ FALLBACK_ENV_FILE = "/home/afmpjr/Work/alfred/.env"
 CONFIG_DIR = os.path.expanduser("~/.config/alfred")
 SESSIONS_DIR = os.path.join(CONFIG_DIR, "sessions")
 LOCK_FILE = os.path.join(CONFIG_DIR, "session.lock")
-AGY_BIN_FALLBACK = os.path.expanduser("~/.local/share/mise/installs/agy/latest/agy")
-DEFAULT_PERSONA = "/alfred"
 DEDUP_WINDOW_SEC = 600.0
 
 logging.basicConfig(
@@ -238,7 +235,6 @@ def load_config() -> dict:
 
     app_token = config.get("SLACK_APP_TOKEN") or os.getenv("SLACK_APP_TOKEN")
     bot_token = config.get("SLACK_BOT_TOKEN") or os.getenv("SLACK_BOT_TOKEN")
-    persona = config.get("AGY_PERSONA", DEFAULT_PERSONA)
 
     if not app_token:
         logger.critical("SLACK_APP_TOKEN não configurado!")
@@ -256,21 +252,8 @@ def load_config() -> dict:
     return {
         "app_token": app_token,
         "bot_token": bot_token,
-        "persona": persona,
         "antonio_user_ids": antonio_user_ids,
     }
-
-
-def find_agy_binary() -> str:
-    path = shutil.which("agy")
-    if path and os.path.exists(path):
-        return path
-    if os.path.exists(AGY_BIN_FALLBACK):
-        return AGY_BIN_FALLBACK
-    local_bin = os.path.expanduser("~/.local/bin/agy")
-    if os.path.exists(local_bin):
-        return local_bin
-    raise FileNotFoundError("Binário 'agy' não encontrado no PATH nem no fallback.")
 
 
 def session_id_for_channel(channel_name: str) -> str:
@@ -329,57 +312,24 @@ def split_message(text: str, max_length: int = 3900) -> List[str]:
     return chunks
 
 
-class AGYRunner:
-    """Gerencia execução do AGY com sessões persistidas por DM ou canal."""
+class ClaudeRunner:
+    """Executa o Claude com sessões persistidas por DM ou canal."""
 
-    def __init__(self, sessions_dir: str = SESSIONS_DIR, lock_file: str = LOCK_FILE, persona: str = DEFAULT_PERSONA):
+    def __init__(self, engine: Any, sessions_dir: str = SESSIONS_DIR, lock_file: str = LOCK_FILE):
+        self.engine = engine
         self.sessions_dir = sessions_dir
         self.lock_file = lock_file
-        self.persona = persona
-        self._ensure_dirs()
-        self.agy_bin = find_agy_binary()
-        logger.info(f"AGY runner inicializado com binário: {self.agy_bin}")
-
-    def _ensure_dirs(self) -> None:
-        try:
-            os.makedirs(self.sessions_dir, exist_ok=True)
-        except Exception as exc:
-            logger.debug(f"Não foi possível criar sessions_dir: {exc}")
+        os.makedirs(self.sessions_dir, exist_ok=True)
 
     def session_file_path(self, session_key: str) -> str:
         safe_name = re.sub(r"[^a-zA-Z0-9_\-]", "", session_key)
-        return os.path.join(self.sessions_dir, f"{safe_name}.id")
+        return os.path.join(self.sessions_dir, f"{safe_name}.claude.id")
 
     def get_saved_session(self, session_key: str) -> Optional[str]:
-        path = self.session_file_path(session_key)
-        if os.path.exists(path):
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    sid = f.read().strip()
-                    if sid:
-                        return sid
-            except Exception as exc:
-                logger.debug(f"Erro ao ler session file {path}: {exc}")
-        return None
-
-    def save_session(self, session_key: str, conv_id: str) -> None:
-        path = self.session_file_path(session_key)
-        try:
-            self._ensure_dirs()
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(conv_id.strip())
-            logger.info(f"Sessão AGY persistida [{session_key}]: {conv_id}")
-        except Exception as exc:
-            logger.warning(f"Falha ao salvar session file {path}: {exc}")
+        return claude_engine.read_session(self.session_file_path(session_key))
 
     def reset_session(self, session_key: str) -> None:
-        path = self.session_file_path(session_key)
-        if os.path.exists(path):
-            try:
-                os.remove(path)
-                logger.info(f"Sessão AGY reiniciada [{session_key}].")
-            except Exception as exc:
-                logger.error(f"Erro ao remover session file {path}: {exc}")
+        claude_engine.reset_session(self.session_file_path(session_key))
 
     def is_locked(self) -> Tuple[bool, Optional[int]]:
         if not os.path.exists(self.lock_file):
@@ -425,164 +375,25 @@ class AGYRunner:
         prompt_text: str,
         on_event: Optional[Any] = None,
     ) -> str:
-        """Executa prompt via AGY com stream NDJSON em tempo real."""
+        """Executa o prompt no Claude, repassando o progresso das ferramentas."""
         got_lock = await self.acquire_lock(timeout_sec=5.0)
         if not got_lock:
-            _, pid = self.is_locked()
-            logger.warning(f"Cockpit do Alfred em uso no terminal (PID {pid}). Concorrência graciosa ativada.")
-            return (
-                "⚠️ *O Cockpit do Alfred está em uso no terminal neste instante.* "
-                "Para preservar a consistência do contexto, aguarde alguns instantes até que a "
-                "interação do terminal seja concluída."
-            )
+            return "⚠️ *Ainda estou na solicitação anterior, senhor.* Tente novamente em instantes."
+
+        loop = asyncio.get_running_loop()
+
+        def progress(message: str) -> None:
+            if on_event:
+                asyncio.run_coroutine_threadsafe(on_event(message), loop)
 
         try:
-            saved_id = self.get_saved_session(session_key)
-            cmd = [self.agy_bin]
-
-            if saved_id:
-                cmd.extend(["--conversation", saved_id, "-p", prompt_text, "--output-format", "stream-json", "--dangerously-skip-permissions"])
-            else:
-                initial_prompt = f"{self.persona} [Diretriz: {SLACK_FORMAT_INSTRUCTION}]\n\n{prompt_text}"
-                cmd.extend(["-p", initial_prompt, "--output-format", "stream-json", "--dangerously-skip-permissions"])
-
-            logger.info(f"Executando AGY para Slack [{session_key}] (conv_id={saved_id or 'nova'}, format=stream-json)...")
-
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+            return await asyncio.to_thread(
+                self.engine.ask,
+                prompt_text,
+                self.session_file_path(session_key),
+                extra_system=SLACK_FORMAT_INSTRUCTION,
+                on_event=progress,
             )
-
-            accumulated_response: List[str] = []
-            final_text = ""
-            raw_lines: List[str] = []
-            new_sid_detected = None
-
-            async def _emit(msg: str) -> None:
-                if on_event and msg:
-                    try:
-                        res = on_event(msg)
-                        if asyncio.iscoroutine(res):
-                            await res
-                    except Exception as e:
-                        logger.debug(f"Erro ao emitir evento de progresso: {e}")
-
-            # Leitura linha a linha do stream NDJSON em tempo real
-            if proc.stdout:
-                while True:
-                    line_bytes = await proc.stdout.readline()
-                    if not line_bytes:
-                        break
-                    line = line_bytes.decode("utf-8", errors="replace").strip()
-                    if not line:
-                        continue
-                    raw_lines.append(line)
-
-                    try:
-                        data = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-
-                    if not isinstance(data, dict):
-                        continue
-
-                    # 1. Detecção de ID de sessão
-                    sid = data.get("conversationId") or data.get("conversation_id") or data.get("sessionId")
-                    if sid and sid != saved_id:
-                        new_sid_detected = sid
-
-                    # 2. Eventos de Thinking / Raciocínio
-                    etype = str(data.get("type") or "").lower()
-                    if etype in ("thought", "thinking") or "thought" in data or "thinking" in data:
-                        t_val = data.get("thought") or data.get("thinking") or data.get("text") or data.get("content") or ""
-                        if isinstance(t_val, str) and t_val.strip():
-                            t_clean = t_val.strip().split("\n")[0][:80]
-                            await _emit(f"💭 *Analisando:* {t_clean}...")
-                        else:
-                            await _emit("💭 *Analisando contexto...*")
-
-                    # 3. Eventos de Tool Call
-                    elif etype in ("tool_call", "tool_use", "call") or "tool_calls" in data or "tool" in data:
-                        tool_name = (
-                            data.get("name")
-                            or data.get("tool")
-                            or data.get("toolName")
-                            or (data.get("tool_calls", [{}])[0].get("name") if isinstance(data.get("tool_calls"), list) and data.get("tool_calls") else None)
-                            or "Operação"
-                        )
-                        action = (
-                            data.get("toolAction")
-                            or data.get("toolSummary")
-                            or data.get("summary")
-                            or data.get("action")
-                            or ""
-                        )
-                        if action:
-                            await _emit(f"⚙️ *[Tool Call]* `{tool_name}`: {action}")
-                        else:
-                            await _emit(f"⚙️ *[Tool Call]* `{tool_name}` em execução...")
-
-                    # 4. Eventos de Status
-                    elif etype == "status" or "status" in data:
-                        st = data.get("status") or data.get("message")
-                        if st and isinstance(st, str):
-                            await _emit(f"ℹ️ {st.strip()}")
-
-                    # 5. Captura de texto de resposta final ou deltas
-                    candidate_text = (
-                        data.get("response")
-                        or data.get("content")
-                        or data.get("text")
-                        or data.get("output")
-                        or data.get("result")
-                    )
-                    if isinstance(candidate_text, str) and candidate_text.strip():
-                        final_text = candidate_text.strip()
-                    elif isinstance(data.get("delta"), str):
-                        accumulated_response.append(data["delta"])
-
-            # Aguarda encerramento do processo com timeout
-            try:
-                _, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=180.0)
-            except asyncio.TimeoutError:
-                proc.kill()
-                logger.error(f"Timeout do AGY (180s) p/ {session_key}")
-                return "⏱️ *Tempo limite excedido:* O processamento da solicitação pelo Alfred no AGY demorou mais de 3 minutos."
-
-            if new_sid_detected:
-                self.save_session(session_key, new_sid_detected)
-
-            stderr_str = stderr_bytes.decode("utf-8", errors="replace").strip() if stderr_bytes else ""
-
-            if proc.returncode != 0:
-                logger.error(f"AGY falhou (rc={proc.returncode}) p/ {session_key}. Stderr: {stderr_str[:300]}")
-                if final_text:
-                    return final_text
-                if accumulated_response:
-                    return "".join(accumulated_response)
-                return f"❌ *Erro ao invocar o Alfred no AGY (código {proc.returncode}):*\n`{stderr_str[:300]}`"
-
-            if final_text:
-                return final_text
-            if accumulated_response:
-                return "".join(accumulated_response).strip()
-            if raw_lines:
-                for l in reversed(raw_lines):
-                    try:
-                        d = json.loads(l)
-                        r = d.get("response") or d.get("content") or d.get("text") or d.get("output") or d.get("result")
-                        if r and isinstance(r, str):
-                            return r.strip()
-                    except Exception:
-                        pass
-                return "\n".join(raw_lines)
-
-            return "*(Alfred concluiu a ação silenciosamente)*"
-
-        except Exception as exc:
-            logger.error(f"Exceção durante execução do AGY [{session_key}]: {exc}", exc_info=True)
-            return f"❌ *Erro inesperado ao consultar o Alfred:* `{exc}`"
         finally:
             self.release_lock()
 
@@ -652,13 +463,13 @@ class SlackBridgeListener:
         self,
         app_token: str,
         bot_token: str,
-        agy_runner: AGYRunner,
+        runner: ClaudeRunner,
         antonio_user_ids: Optional[Set[str]] = None,
         approval_manager: Optional[ApprovalManager] = None,
     ):
         self.app_token = app_token
         self.bot_token = bot_token
-        self.agy_runner = agy_runner
+        self.runner = runner
         self.antonio_user_ids = antonio_user_ids or set(DEFAULT_ANTONIO_SLACK_IDS)
         self.approval_manager = approval_manager or ApprovalManager()
         self.bot_user_id = ""
@@ -876,16 +687,16 @@ class SlackBridgeListener:
 
         # Comandos de controle
         if raw_text.strip() == "/reset":
-            self.agy_runner.reset_session(session_key)
+            self.runner.reset_session(session_key)
             await self.post_reply(channel_id, "🔄 *Sessão do Alfred reiniciada com sucesso para esta conversa.*", thread_ts)
             return
 
         if raw_text.strip() == "/status":
-            sid = self.agy_runner.get_saved_session(session_key)
+            sid = self.runner.get_saved_session(session_key)
             status_msg = (
                 f"🎩 *Alfred Slack Bridge (Decisão 51)*\n"
                 f"• *Status:* Online & Operacional\n"
-                f"• *Motor:* Antigravity CLI (`agy`)\n"
+                f"• *Motor:* Claude (`{self.runner.engine.model}`)\n"
                 f"• *Sessão:* `{sid or 'Nova conversa pendente'}`\n"
                 f"• *Canal:* `{channel_label}`"
             )
@@ -936,7 +747,7 @@ class SlackBridgeListener:
         await streamer.start()
 
         try:
-            reply = await self.agy_runner.run_prompt(
+            reply = await self.runner.run_prompt(
                 session_key,
                 raw_text,
                 on_event=streamer.emit,
@@ -1096,11 +907,11 @@ async def main():
     logger.info("Carregando configurações do Alfred Slack Bridge...")
     config = load_config()
 
-    agy_runner = AGYRunner(persona=config["persona"])
+    runner = ClaudeRunner(claude_engine.ClaudeEngine())
     listener = SlackBridgeListener(
         app_token=config["app_token"],
         bot_token=config["bot_token"],
-        agy_runner=agy_runner,
+        runner=runner,
     )
 
     loop = asyncio.get_running_loop()
