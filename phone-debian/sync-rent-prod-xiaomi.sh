@@ -37,6 +37,7 @@ ssh fleur-debian "cat > '${DEST}/Caddyfile.fleur-prod'" <<'EOF'
 
 	@api path /auth/v1/* /rest/v1/* /storage/v1/* /realtime/v1/* /functions/v1/*
 	handle @api {
+		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		reverse_proxy kong:8000 {
 			transport http {
 				response_header_timeout 200s
@@ -50,7 +51,7 @@ ssh fleur-debian "cat > '${DEST}/Caddyfile.fleur-prod'" <<'EOF'
 			X-Frame-Options "DENY"
 			X-Content-Type-Options "nosniff"
 			Referrer-Policy "strict-origin-when-cross-origin"
-			Strict-Transport-Security "max-age=0; includeSubDomains"
+			Strict-Transport-Security "max-age=31536000; includeSubDomains"
 			-Server
 		}
 		reverse_proxy frontend:8080
