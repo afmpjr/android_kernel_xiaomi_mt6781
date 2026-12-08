@@ -13,6 +13,14 @@ if [ "${1:-}" = "--from-saved-snapshot" ]; then
   FROM_SAVED=1
 fi
 
+# HC-375: the migration is over; running this again would restore old data over production.
+# Refuse a host that already runs production (marker: Caddyfile.fleur-prod). An ssh failure
+# refuses too.
+if ! ssh fleur-debian "test ! -e '${DEST}/Caddyfile.fleur-prod'"; then
+  echo "ERROR: refusing to cut over: ${DEST} holds production, or it could not be checked." >&2
+  exit 1
+fi
+
 POSTGRES_PASSWORD="$(grep '^POSTGRES_PASSWORD=' "${RENT_DIR}/.env.production" | head -n1 | cut -d= -f2- | tr -d "\r'\"")"
 if [ -z "$POSTGRES_PASSWORD" ]; then
   echo "ERROR: POSTGRES_PASSWORD missing in ${RENT_DIR}/.env.production" >&2
