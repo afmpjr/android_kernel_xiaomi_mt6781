@@ -6,7 +6,12 @@ set -euo pipefail
 # entrypoint, and the pre-#387 entrypoint (eval) breaks on this host.
 
 # Syncs the clean Rent repo and production .env.production (https://rent.scalarup.com)
-# onto the Xiaomi server (/data/local/srv/rent) and builds the ARM64 frontend image.
+# onto the Xiaomi server (/data/local/srv/rent) and publishes the ARM64 frontend.
+#
+# HC-366: the frontend image is built HERE (notebook) and shipped with
+# `docker save | ssh docker load`. Never build on the phone: it takes the device and the
+# public site down. The running image is tagged before the swap and restored if the new
+# container does not become healthy.
 
 SRC="/mnt/dados/projects/rent"
 DEST="/data/local/srv/rent"
@@ -96,7 +101,82 @@ services:
       - _
 EOF
 
-echo "4. Building ARM64 routerent-frontend:local for https://rent.scalarup.com (zero downtime)..."
-ssh fleur-debian "cd '${DEST}' && docker compose --project-directory '${DEST}' --env-file .env.production -f docker-compose.prod.yml build"
+# Compose reads the build args from .env.production; the compose file stays untouched.
+compose_local() {
+  docker compose --project-directory "${SRC}" --env-file "${SRC}/.env.production" \
+    -f "${SRC}/docker-compose.prod.yml" "$@"
+}
 
-echo "XIAOMI_PROD_SYNC_AND_BUILD_OK"
+TARGET_IMAGE="$(compose_local config --images frontend)"
+REVISION="$(git -C "${SRC}" rev-parse --short=8 HEAD)"
+# A separate tag, so the notebook's own ${TARGET_IMAGE} is never overwritten with ARM64.
+BUILD_IMAGE="${TARGET_IMAGE%:*}:xiaomi-${REVISION}"
+
+echo "4. Building ${BUILD_IMAGE} (linux/arm64) on this machine..."
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+
+# The bun/Vite stage runs natively ($BUILDPLATFORM); only the nginx runtime is ARM64.
+sed -E 's/^FROM (oven\/bun:[^ ]+) AS build$/FROM --platform=$BUILDPLATFORM \1 AS build/' \
+  "${SRC}/Dockerfile" > "${work}/Dockerfile"
+if ! grep -q '^FROM --platform=\$BUILDPLATFORM ' "${work}/Dockerfile"; then
+  echo "ERROR: build stage not found in ${SRC}/Dockerfile" >&2
+  exit 1
+fi
+cat > "${work}/override.yml" <<EOF
+services:
+  frontend:
+    image: ${BUILD_IMAGE}
+    build:
+      dockerfile: ${work}/Dockerfile
+      platforms: [linux/arm64]
+EOF
+BUILDX_BAKE_ENTITLEMENTS_FS=0 compose_local -f "${work}/override.yml" build frontend
+
+arch="$(docker image inspect -f '{{.Architecture}}' "${BUILD_IMAGE}")"
+if [ "${arch}" != "arm64" ]; then
+  echo "ERROR: ${BUILD_IMAGE} is ${arch}, expected arm64" >&2
+  exit 1
+fi
+
+echo "5. Shipping ${BUILD_IMAGE} to the Xiaomi..."
+docker save "${BUILD_IMAGE}" | ssh fleur-debian "docker load"
+
+echo "6. Tagging rollback image, swapping the frontend (no build on the phone)..."
+ssh fleur-debian "bash -s -- '${DEST}' '${TARGET_IMAGE}' '${BUILD_IMAGE}'" <<'REMOTE'
+set -euo pipefail
+dest="$1" target="$2" build="$3"
+container="rent-prod-web-frontend-1"
+cd "$dest"
+
+# </dev/null: this script arrives on stdin, which compose must not consume.
+swap() {
+  docker compose --project-directory "$dest" --env-file .env.production \
+    -f docker-compose.prod.yml up -d --no-build frontend </dev/null
+}
+
+healthy() {
+  for _ in $(seq 1 60); do
+    [ "$(docker inspect -f '{{.State.Health.Status}}' "$container" 2>/dev/null)" = "healthy" ] && return 0
+    sleep 2
+  done
+  return 1
+}
+
+previous="$(docker inspect -f '{{.Image}}' "$container")"
+rollback="${target%:*}:rollback-$(date -u +%Y%m%dT%H%M%SZ)"
+docker tag "$previous" "$rollback"
+echo "Rollback tag: $rollback"
+
+docker tag "$build" "$target"
+if ! swap || ! healthy; then
+  echo "ERROR: new frontend is not healthy, restoring $rollback" >&2
+  docker tag "$rollback" "$target"
+  swap
+  healthy || echo "ERROR: rollback container is not healthy either" >&2
+  exit 1
+fi
+echo "Frontend healthy on $build"
+REMOTE
+
+echo "XIAOMI_PROD_SYNC_AND_DEPLOY_OK"
