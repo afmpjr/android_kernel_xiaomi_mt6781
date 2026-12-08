@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# HC-367: do NOT run this sync (nor any rent `up`) until rent PR #387 is merged and the
+# local rent checkout includes it. The fleur override no longer replaces the Kong
+# entrypoint, and the pre-#387 entrypoint (eval) breaks on this host.
+
 SRC="/mnt/dados/projects/rent"
 DEST="/data/local/srv/rent"
 
@@ -85,13 +89,6 @@ EOF"
 
 ssh fleur-debian "cat > '${DEST}/docker-compose.fleur-kong.yml'" <<'EOF'
 services:
-  kong:
-    entrypoint:
-      - bash
-      - -c
-      - |
-        awk '{ gsub("[$]SUPABASE_ANON_KEY", ENVIRON["SUPABASE_ANON_KEY"]); gsub("[$]SUPABASE_SERVICE_KEY", ENVIRON["SUPABASE_SERVICE_KEY"]); print }' /home/kong/temp.yml > /home/kong/kong.yml
-        exec /docker-entrypoint.sh kong docker-start
   realtime:
     entrypoint:
       - /usr/bin/tini
