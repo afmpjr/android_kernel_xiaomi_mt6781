@@ -8,6 +8,13 @@ set -euo pipefail
 SRC="/mnt/dados/projects/rent"
 DEST="/data/local/srv/rent"
 
+# HC-369: DEST is also the production directory. Refuse to touch a host that already runs
+# production (marker: Caddyfile.fleur-prod). An ssh failure refuses too.
+if ! ssh fleur-debian "test ! -e '${DEST}/Caddyfile.fleur-prod'"; then
+  echo "ERROR: refusing to sync staging: ${DEST} holds production, or it could not be checked." >&2
+  exit 1
+fi
+
 # 1. Sync repo tree (excluding heavy/local-only artifacts and env files)
 tar -C "${SRC}" \
   --exclude='.git' \
