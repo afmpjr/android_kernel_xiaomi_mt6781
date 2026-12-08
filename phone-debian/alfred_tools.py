@@ -198,8 +198,14 @@ class ToolHost:
     def _scratch_contents(self, command):
         """Scratch files are written freely, so the card must show what they hold."""
         shown = ""
-        for path in dict.fromkeys(re.findall(re.escape(policy.SCRATCH) + r"/[\w./-]+", command)):
-            if os.path.isfile(path):
+        if os.path.basename(policy.SCRATCH) not in command:
+            return shown
+        # Named in any way (relative after cd) or matched by a wildcard or variable.
+        everything = any(c in command for c in "*?[$`")
+        paths = sorted(os.path.join(folder, name) for folder, _, names in os.walk(policy.SCRATCH)
+                       for name in names if everything or name in command)
+        for path in paths:
+            if os.path.isfile(path) and not policy.is_secret_path(path):
                 with open(path, encoding="utf-8", errors="replace") as f:
                     shown += f"\n\n--- conteúdo de {path} ---\n{self.redact(f.read(MAX_APPROVAL_TEXT + 1))}"
         return shown

@@ -377,5 +377,67 @@ class SlackOwnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(listener.antonio_user_ids, set())
 
 
+class ReviewBypassTests(unittest.TestCase):
+    """Gaps found in the ALF-43 review: each ran as root without a button."""
+
+    def check(self, expected, commands):
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(policy.classify(command).verdict, expected)
+
+    def test_abbreviated_long_options(self):
+        self.check("approve", [
+            "sort --outp=/etc/x /etc/hosts", "sort --compress-prog=sh x", "sort --files0-f=/tmp/alfred-work/l",
+            "sort --files0-from=/tmp/alfred-work/l", "git log --outp=/etc/x", "git diff --ext-d",
+            "journalctl --vacuum-s=1M", "journalctl --rot", "ss --kil", "grep --recurs KEY /root",
+            "file --compi", "file --files-from=/tmp/alfred-work/l",
+        ])
+
+    def test_uniq_output_file(self):
+        self.check("approve", ["echo x | uniq - /etc/cron.d/x", "uniq -- -a /etc/x"])
+
+    def test_git_in_a_directory_alfred_can_write(self):
+        # A planted .git/config (core.fsmonitor, textconv) would run any program.
+        self.check("approve", [
+            "git -C /tmp/alfred-work/r status", "git -C /tmp -C alfred-work/r log", "git -C /dev/shm/r status",
+            "docker compose -f /tmp/alfred-work/c.yml ps",
+        ])
+
+    def test_git_diff_outside_a_work_tree(self):
+        self.check("approve", [
+            "git diff /tmp/alfred-work /data/local/srv/alfred", "git -C /data/local/srv diff a alfred",
+            "git diff ../a ../b",
+        ])
+
+    def test_secrets_through_other_spellings(self):
+        self.check("deny", [
+            "du -X/data/local/srv/alfred/.env /etc",
+            "cat /data/local/srv/wa-links/evolution_instances/a/creds.json",
+            "cat /data/local/srv/ai-gateways/freellmapi-data/freeapi.db",
+            "cat /data/local/srv/edge/acme/x.json", "cat /root/.bash_history",
+            "nsenter -t 1 -m -- cat /data_mirror/data_ce/null/0/app/x",
+        ])
+        self.check("approve", ["file -f /tmp/alfred-work/l", "ps -auxe", "ps -axewww", "ps -o environ"])
+
+    def test_nsenter_never_writes_without_a_button(self):
+        self.check("approve", ["nsenter -t 1 -m -- touch /tmp/alfred-work/a"])
+
+    def test_common_reads_still_run(self):
+        self.check("allow", [
+            "ps -ef", "ps -eo pid,args", "sort -n /etc/hostname", "git log --oneline --stat -3",
+            "git status --porcelain", "grep --ignore-case x /etc/hostname", "journalctl --since=today -n 5",
+        ])
+
+    def test_card_shows_scratch_script_referenced_relatively(self):
+        os.makedirs(policy.SCRATCH, mode=0o700, exist_ok=True)
+        path = os.path.join(policy.SCRATCH, "review-probe.sh")
+        with open(path, "w") as f:
+            f.write("echo probe-content\n")
+        self.addCleanup(os.remove, path)
+        host = tools.ToolHost(approver=None, audit_file=os.devnull)
+        for command in ("cd /tmp/alfred-work && sh review-probe.sh", "sh /tmp/alfred-work/*.sh"):
+            self.assertIn("probe-content", host._scratch_contents(command))
+
+
 if __name__ == "__main__":
     unittest.main()

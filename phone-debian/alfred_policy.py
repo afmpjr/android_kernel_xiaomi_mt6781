@@ -116,17 +116,22 @@ def parse(command):
 
 SECRET_NAME = re.compile(
     r"(^\.env)|(\.env($|\.))|\.(pem|key|p12|jks)$|^id_(rsa|ed25519|ecdsa)|credentials|"
-    r"^\.(netrc|npmrc|pgpass)$|^(g?shadow)$|^acme\.json$|secrets?($|\.)|\.id_ed25519", re.I)
+    r"^\.(netrc|npmrc|pgpass|bash_history)$|^(g?shadow)$|^acme\.json$|secrets?($|\.)|\.id_ed25519", re.I)
 SECRET_DIRS = ("/root/.config", "/root/.ssh", "/root/.docker", "/root/.gnupg", "/root/.gemini",
                "/root/.claude.json", "/root/.claude-secondary", "/root/.claude-third", "/data/adb",
                "/etc/ssh", "/data/misc/wifi", "/data/misc/apexdata/com.android.wifi", "/data/misc/keystore",
                "/data/data", "/data/user", "/data/system", "/var/lib/docker/containers",
-               "/var/lib/docker/volumes", "/dev/block", "/dev/mem", "/proc/kcore")
+               "/var/lib/docker/volumes", "/dev/block", "/dev/mem", "/proc/kcore", "/data_mirror",
+               "/data/local/srv/wa-links/evolution_instances", "/data/local/srv/ai-gateways/freellmapi-data",
+               "/data/local/srv/edge/acme", "/data/local/srv/edge/certs")
 PROC_PRIVATE = re.compile(r"^/proc/[^/]+(/task/[^/]+)?/(environ|mem|root|fd|cwd|map_files)(/|$)")
 
 
 def is_secret_path(token, cwd="/root"):
-    for part in {token, token.split("=", 1)[-1], token.split(":", 1)[-1]}:
+    parts = {token, token.split("=", 1)[-1], token.split(":", 1)[-1]}
+    if re.match(r"-[A-Za-z].", token):
+        parts.add(token[2:])  # value glued to a short option, as in -f/path
+    for part in parts:
         if not part or part.startswith("-"):
             continue
         raw = os.path.normpath(os.path.join(cwd, part))
@@ -179,17 +184,55 @@ def _short(args, letters):
     return any(a.startswith("-") and not a.startswith("--") and set(a[1:]) & set(letters) for a in args)
 
 
+# GNU tools and git accept abbreviated long options (--outp for --output), so a
+# deny list cannot work: only these exact spellings run without a button.
+LONG_OPTIONS = {name: frozenset("--" + o for o in options.split()) for name, options in {
+    "git": "oneline stat graph all decorate since until author grep format pretty name-only name-status "
+           "numstat shortstat max-count porcelain short branch abbrev-ref show-toplevel count list "
+           "show-current cached staged no-color date reverse first-parent merges no-merges patch verify "
+           "tags left-right follow others exclude-standard untracked-files summary abbrev-commit",
+    "grep": "ignore-case line-number invert-match count extended-regexp fixed-strings only-matching "
+            "word-regexp files-with-matches max-count after-context before-context context color regexp "
+            "quiet no-filename with-filename",
+    "sort": "numeric-sort reverse unique key field-separator human-numeric-sort version-sort ignore-case",
+    "file": "brief mime mime-type mime-encoding dereference",
+    "journalctl": "since until unit lines no-pager boot priority grep output identifier dmesg disk-usage "
+                  "list-boots reverse user-unit system",
+    "ss": "listening tcp udp numeric processes all summary extended",
+}.items()}
+# Places Alfred (or anyone) can write without a button.
+WRITABLE = ("/tmp", "/var/tmp", "/dev/shm")
+
+
+def _writable(path):
+    full = os.path.realpath(os.path.join("/root", path))
+    return any(full == d or full.startswith(d + "/") for d in map(os.path.realpath, WRITABLE))
+
+
+def _work_tree(path):
+    while not os.path.exists(os.path.join(path, ".git")):
+        if path == os.path.dirname(path):
+            return False
+        path = os.path.dirname(path)
+    return True
+
+
 def in_scratch(path, cwd="/root"):
     full = os.path.realpath(os.path.join(cwd, path))
     return full.startswith(os.path.realpath(SCRATCH) + "/") or full == os.path.realpath(SCRATCH)
 
 
 def _ps(args):
+    if any("environ" in a for a in args):
+        return False
     value = False
     for a in args:
         if value:
             value = False
         elif a.startswith("-"):
+            # procps rereads an invalid cluster such as -auxe as BSD, where "e" shows environments.
+            if "e" in a and a not in ("-e", "-ef", "-eF", "-eo", "-ely", "-eLf"):
+                return False
             value = a[-1] in "oOpuCG" and not a.startswith("--")
         elif "e" in a and not a.isdigit():
             return False  # BSD "e" prints every process environment
@@ -214,6 +257,8 @@ def _docker(args):
         return rest[:1] == ["df"]
     if sub == "compose":
         while len(rest) > 1 and rest[0] in ("-p", "-f", "--project-name", "--file", "--project-directory"):
+            if _writable(rest[1]):
+                return False
             rest = rest[2:]
         if rest[:1] in (["ps"], ["ls"]):
             return True
@@ -222,19 +267,28 @@ def _docker(args):
 
 
 def _git(args):
+    repo = "/root"
     while args[:1] == ["-C"] and len(args) > 1:
+        repo = os.path.normpath(os.path.join(repo, args[1]))
         args = args[2:]
+    # A repository's own config can run programs, so it must not be one Alfred can write.
+    if _writable(repo):
+        return False
     if not args:
         return False
     sub, rest = args[0], args[1:]
-    if _has(rest, "--output", "--ext-diff", "--textconv", "--open-files", "--upload-pack",
-            "--no-index", "-O"):
+    if _has(rest, "-O"):
+        return False
+    if sub == "fetch":
+        return all(a in ("origin", "--all", "-q") for a in rest)
+    # Outside a work tree "diff" compares any two paths, recursively.
+    if sub == "diff" and any(a.startswith("/") or ".." in a.split("/") for a in rest):
+        return False
+    if sub == "diff" and any(not a.startswith("-") for a in rest) and not _work_tree(repo):
         return False
     if sub in ("status", "log", "diff", "show", "rev-parse", "rev-list", "ls-files", "blame",
                "shortlog", "describe"):
         return True
-    if sub == "fetch":
-        return all(a in ("origin", "--all", "-q") for a in rest)
     if sub == "branch":
         return all(a in ("-a", "-r", "-v", "-vv", "--all", "--list", "--show-current") for a in rest)
     if sub == "remote":
@@ -274,12 +328,18 @@ def _kaneo(args):
     return False
 
 
+def _long_ok(name, args):
+    return all(a.split("=", 1)[0] in LONG_OPTIONS[name] for a in args if a.startswith("--") and a != "--")
+
+
 def _allowed(argv):
     name, args = argv[0], argv[1:]
     if "/" in name:
         if os.path.dirname(name) not in SYSTEM_BINS:
             return False
         name = os.path.basename(name)
+    if name in LONG_OPTIONS and name != "git" and not _long_ok(name, args):
+        return False
     if name in PLAIN:
         return not (name == "printf" and "-v" in args)
     if name == "ps":
@@ -293,9 +353,12 @@ def _allowed(argv):
     if name == "sort":
         return not (_short(args, "oT") or _has(args, "--output", "--compress-program", "--temporary"))
     if name == "uniq":
-        return len([a for a in args if not a.startswith("-")]) <= 1
+        # "-" is stdin and everything after "--" is a file: a second one is written to.
+        end = args.index("--") if "--" in args else len(args)
+        files = [a for a in args[:end] if a == "-" or not a.startswith("-")] + args[end + 1:]
+        return len(files) <= 1
     if name == "file":
-        return not (_short(args, "C") or "--compile" in args)
+        return not _short(args, "Cf")
     if name == "date":
         return all(re.match(r"^(\+.*|-u|-R|--utc|-I.*|--iso-8601.*)$", a) for a in args)
     if name == "dmesg":
@@ -319,7 +382,7 @@ def _allowed(argv):
     if name == "docker":
         return _docker(args)
     if name == "git":
-        return _git(args)
+        return _long_ok("git", args) and _git(args)
     if name == "kaneo":
         return _kaneo(args)
     if name == "asv":
@@ -337,7 +400,8 @@ def _nsenter(args):
         args = args[1:]
     if args[:1] == ["--"]:
         args = args[1:]
-    return bool(args) and os.path.basename(args[0]) != "nsenter" and _allowed(args)
+    # Paths mean something else in the host's mounts, so nothing that writes.
+    return bool(args) and os.path.basename(args[0]) not in ("nsenter", "mkdir", "touch") and _allowed(args)
 
 
 def classify(command):
