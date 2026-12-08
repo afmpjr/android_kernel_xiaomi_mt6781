@@ -48,7 +48,9 @@ env_path.write_text('\n'.join(filtered) + '\n', encoding='utf-8')
 PY
 chown -R 0:0 ${DST_DIR} /data/local/srv/second-brain
 chmod -R go-w ${DST_DIR}
-chmod 600 ${DST_DIR}/.env"
+chmod 600 ${DST_DIR}/.env
+# alfred-monitor runs as uid 1001 and must keep writing its thread state (ALF-23).
+if [ -d ${DST_DIR}/data/monitor ]; then chown -R 1001:1001 ${DST_DIR}/data/monitor; fi"
 
 echo "=== 3. Writing arm64 Dockerfile, lean requirements, and docker-compose.yml ==="
 ssh "${SSH_HOST}" "cat > ${DST_DIR}/requirements.arm64.txt <<'EOF'
