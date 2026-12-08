@@ -4,6 +4,15 @@ set -euo pipefail
 # Starts rent-prod backend, frontend, and Caddy staging edge on Xiaomi fleur,
 # then prints container status, memory stats, and host RAM/swap usage.
 
+DEST="/data/local/srv/rent"
+
+# HC-373: DEST is also the production directory. Refuse to touch a host that already runs
+# production (marker: Caddyfile.fleur-prod). An ssh failure refuses too.
+if ! ssh fleur-debian "test ! -e '${DEST}/Caddyfile.fleur-prod'"; then
+  echo "ERROR: refusing to start staging: ${DEST} holds production, or it could not be checked." >&2
+  exit 1
+fi
+
 ssh fleur-debian 'bash -s' <<'REMOTE'
 set -euo pipefail
 cd /data/local/srv/rent

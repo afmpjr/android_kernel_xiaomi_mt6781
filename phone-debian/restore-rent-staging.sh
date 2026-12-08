@@ -4,6 +4,15 @@ set -euo pipefail
 # Restores the rent-prod database dump and storage snapshot onto Xiaomi fleur.
 # Reads POSTGRES_PASSWORD only on the remote host without echoing any secrets.
 
+DEST="/data/local/srv/rent"
+
+# HC-373: DEST is also the production directory. Refuse to touch a host that already runs
+# production (marker: Caddyfile.fleur-prod). An ssh failure refuses too.
+if ! ssh fleur-debian "test ! -e '${DEST}/Caddyfile.fleur-prod'"; then
+  echo "ERROR: refusing to restore staging: ${DEST} holds production, or it could not be checked." >&2
+  exit 1
+fi
+
 ssh fleur-debian 'bash -s' <<'REMOTE'
 set -euo pipefail
 cd /data/local/srv/rent
