@@ -33,6 +33,7 @@
 - **Base / Boot:** `mount-debian.sh`, `setup-debian-docker.sh`, `start-fleur-server.sh`, `99-fleur-debian.sh`, `enter-debian.sh`, `verify-e2e.sh`, `fleur-status.sh`.
 - **Rent:** `sync-rent-staging.sh`, `up-rent-staging.sh`, `restore-rent-staging.sh`, `smoke-rent-staging.sh`, `sync-rent-prod-xiaomi.sh`, `sync-rent-storage-xattrs.sh`, `cutover-rent-to-xiaomi.sh`, `verify-rent-xiaomi.sh`, `verify-rent-e2e-browser.cjs`.
 - **Rent staging (travado):** `sync-rent-staging.sh`, `up-rent-staging.sh`, `restore-rent-staging.sh` e `sync-rent-storage-xattrs.sh` escrevem no mesmo destino da produção e se recusam a rodar quando há `Caddyfile.fleur-prod` nele ou a checagem por SSH falha (HC-369, HC-373, HC-374).
+- **Rent cutover (travado):** a migração terminou; `cutover-rent-to-xiaomi.sh`, com ou sem `--from-saved-snapshot`, usa a mesma trava e se recusa a rodar sobre a produção (HC-375).
 - **Rent prod (frontend):** `sync-rent-prod-xiaomi.sh` constrói a imagem `arm64` no notebook, envia por `docker save | ssh docker load` e troca com `up -d --no-build`; nunca construir no celular. Antes da troca cria `routerent-frontend:rollback-<UTC>` (HC-366).
 - **WA-Links:** `sync-and-build-walinks-xiaomi.sh`, `cutover-walinks-to-xiaomi.sh`, `verify-walinks-xiaomi.sh`.
 - **Kaneo & Edge/Nomes:** `setup-and-cutover-kaneo-xiaomi.sh`, `xiaomi-kaneo-backup.sh`, `setup-and-cutover-umami-proxy-xiaomi.sh`, `configure-xiaomi-local-names.sh`, `verify-xiaomi-hostnames.sh`.
