@@ -13,11 +13,13 @@ import signal
 import urllib.request
 import urllib.parse
 import urllib.error
+import queue
 import threading
 from typing import Optional, List
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import alfred_claude_engine as claude_engine  # noqa: E402
+from approval_core import ApprovalGate, render_approval_keyboard  # noqa: E402
 
 # Configurações de Caminhos e Defaults
 CONFIG_FILE = os.path.expanduser("~/.config/alfred/telegram.env")
@@ -185,6 +187,8 @@ class TelegramBridgeDaemon:
         self.engine = claude_engine.ClaudeEngine()
         self.session_file = self.config["session_file"]
         self.allowed_chat_id = self.config["allowed_chat_id"]
+        self.gate = ApprovalGate(ttl=claude_engine.APPROVAL_TTL_SEC)
+        self.inbox = queue.Queue()
         self.running = True
         self.start_time = time.time()
 
@@ -193,7 +197,7 @@ class TelegramBridgeDaemon:
         if cmd == "/start":
             return (
                 "🎩 *Alfred Online via Claude*\n\n"
-                "Sessão persistida ativa e conectada ao host.\n"
+                "Sessão persistida ativa, com acesso ao servidor (ações destrutivas pedem aprovação).\n"
                 "Comandos úteis:\n"
                 "• `/status` - Verifica status do serviço e sessão atual\n"
                 "• `/reset` ou `/new` - Inicia uma nova conversa limpa\n\n"
@@ -216,6 +220,53 @@ class TelegramBridgeDaemon:
                 f"• *Chat Permitido:* `{self.allowed_chat_id}`"
             )
         return None
+
+    def is_owner(self, message: dict) -> bool:
+        return (message.get("chat", {}).get("id") == self.allowed_chat_id
+                and message.get("from", {}).get("id") == self.allowed_chat_id)
+
+    def ask_approval(self, command: str) -> bool:
+        def send_card(action_id: str, text: str) -> bool:
+            # Plain text so the command is shown exactly; the buttons go on the last part.
+            body = (f"⚠️ Aprovação necessária (expira em {int(self.gate.ttl // 60)} min). "
+                    f"Comando exato abaixo:\n\n{text}")
+            parts = [body[i:i + 4000] for i in range(0, len(body), 4000)]
+            for number, part in enumerate(parts, 1):
+                data = {"chat_id": self.allowed_chat_id, "text": part}
+                if number == len(parts):
+                    data["reply_markup"] = render_approval_keyboard(action_id)
+                if self.tg.request("sendMessage", data=data) is None:
+                    return False
+            return True
+
+        return self.gate.request(command, send_card)
+
+    def handle_callback(self, callback: dict) -> None:
+        message = callback.get("message") or {}
+        if not self.is_owner({"chat": message.get("chat", {}), "from": callback.get("from", {})}):
+            logger.warning("Botão acionado por quem não é o dono; ignorado.")
+            return
+        verb, _, action_id = str(callback.get("data") or "").partition("_")
+        if verb not in ("app", "rej"):
+            return
+        decision = "approved" if verb == "app" else "rejected"
+        if self.gate.resolve(action_id, decision):
+            label = "✅ Autorizado" if verb == "app" else "🛑 Cancelado"
+        else:
+            label = "⏳ Expirado; nada foi executado"
+        self.tg.request("answerCallbackQuery", data={"callback_query_id": callback.get("id"), "text": label})
+        self.tg.request("editMessageReplyMarkup", data={
+            "chat_id": self.allowed_chat_id, "message_id": message.get("message_id"),
+            "reply_markup": {"inline_keyboard": [[{"text": label, "callback_data": "done"}]]}})
+
+    def _worker(self) -> None:
+        # Questions run here so polling stays free to receive the approval buttons.
+        while True:
+            chat_id, text = self.inbox.get()
+            try:
+                self.process_message(chat_id, text)
+            except Exception as e:
+                logger.error(f"Erro ao processar mensagem: {type(e).__name__}")
 
     def process_message(self, chat_id: int, text: str) -> None:
         # Segurança DevSecOps: verificar chat ID
@@ -251,7 +302,8 @@ class TelegramBridgeDaemon:
         typing_thread.start()
 
         try:
-            response = self.engine.ask(text, self.session_file)
+            response = self.engine.ask(text, self.session_file, approver=self.ask_approval,
+                                       channel="telegram")
         finally:
             stop_typing.set()
 
@@ -270,6 +322,7 @@ class TelegramBridgeDaemon:
 
         signal.signal(signal.SIGINT, shutdown_handler)
         signal.signal(signal.SIGTERM, shutdown_handler)
+        threading.Thread(target=self._worker, daemon=True).start()
 
         while self.running:
             try:
@@ -278,16 +331,22 @@ class TelegramBridgeDaemon:
                     update_id = update.get("update_id", 0)
                     offset = max(offset, update_id + 1)
 
+                    if update.get("callback_query"):
+                        self.handle_callback(update["callback_query"])
+                        continue
+
                     message = update.get("message")
                     if not message:
                         continue
 
-                    chat = message.get("chat", {})
-                    chat_id = chat.get("id")
+                    chat_id = message.get("chat", {}).get("id")
                     text = message.get("text")
-
-                    if chat_id and text:
-                        self.process_message(chat_id, text)
+                    if not chat_id or not text:
+                        continue
+                    if not self.is_owner(message):
+                        logger.warning(f"Acesso não autorizado do chat_id: {chat_id}")
+                        continue
+                    self.inbox.put((chat_id, text))
 
             except Exception as e:
                 logger.error(f"Erro no ciclo de polling: {e}")

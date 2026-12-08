@@ -85,16 +85,17 @@ class EngineTest(unittest.TestCase):
         self.queue = [FakeProc([result()])]
         self.engine().ask("olá", self.session)
         cmd = self.calls[0][0]
-        self.assertIn("--bare", cmd)
+        self.assertEqual(self.flag(cmd, "--setting-sources"), "")
+        self.assertIn("--strict-mcp-config", cmd)
+        self.assertEqual(self.calls[0][1]["env"]["CLAUDE_CODE_DISABLE_CLAUDE_MDS"], "1")
         self.assertEqual(self.flag(cmd, "--permission-mode"), "dontAsk")
         self.assertEqual(self.flag(cmd, "--model"), "claude-sonnet-5-5")
         self.assertFalse([a for a in cmd if "dangerously" in a])
         allowed = self.flag(cmd, "--allowedTools")
-        self.assertIn("Bash(kaneo get:*)", allowed)
-        self.assertNotIn("Bash(kaneo:*)", allowed)
-        self.assertNotIn("Edit", allowed)
-        self.assertNotIn("Write", self.flag(cmd, "--tools"))
-        self.assertIn("Read(//data/**)", self.flag(cmd, "--disallowedTools"))
+        self.assertNotIn("Bash", allowed)
+        # No built-in shell or file tool: everything goes through alfred_tools.
+        self.assertEqual(self.flag(cmd, "--tools"), "WebSearch")
+        self.assertIn("mcp__alfred__run_command", allowed)
 
     def test_model_is_configurable(self):
         self.queue = [FakeProc([result()])]
@@ -167,15 +168,6 @@ class EngineTest(unittest.TestCase):
         self.assertIn("ANTHROPIC_API_KEY", reply)
         self.assertEqual(self.calls, [])
 
-    def test_tool_calls_are_reported_as_progress(self):
-        tool = {"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "name": "Bash", "input": {"command": "kaneo get ALF-1"}}]}}
-        self.queue = [FakeProc([tool, result()])]
-        seen = []
-        self.engine().ask("a", self.session, on_event=seen.append)
-        self.assertEqual(len(seen), 1)
-        self.assertIn("kaneo get ALF-1", seen[0])
-
 
 def load_script(name, filename):
     spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, filename))
@@ -221,7 +213,7 @@ class SlackRunnerTest(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fake = MagicMock()
 
-            def ask(prompt, session_file, extra_system="", on_event=None):
+            def ask(prompt, session_file, extra_system="", on_event=None, **kwargs):
                 on_event("progresso")
                 return "resposta"
 
