@@ -19,9 +19,10 @@ import websockets
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import alfred_claude_engine as claude_engine  # noqa: E402
+import alfred_tools  # noqa: E402
 from approval_core import (
+    ApprovalGate,
     ApprovalManager,
-    DEFAULT_ANTONIO_SLACK_IDS,
     execute_command_safely,
     is_authorized_slack_user,
     render_approval_card,
@@ -244,10 +245,10 @@ def load_config() -> dict:
         sys.exit(1)
 
     antonio_ids_raw = config.get("ANTONIO_USER_IDS") or os.getenv("ANTONIO_USER_IDS")
-    if antonio_ids_raw:
-        antonio_user_ids = {u.strip() for u in antonio_ids_raw.split(",") if u.strip()}
-    else:
-        antonio_user_ids = set(DEFAULT_ANTONIO_SLACK_IDS)
+    # No built-in default: without configuration nobody is accepted.
+    antonio_user_ids = {u.strip() for u in (antonio_ids_raw or "").split(",") if u.strip()}
+    if not antonio_user_ids:
+        logger.error("ANTONIO_USER_IDS não configurado: todas as mensagens serão ignoradas.")
 
     return {
         "app_token": app_token,
@@ -374,6 +375,7 @@ class ClaudeRunner:
         session_key: str,
         prompt_text: str,
         on_event: Optional[Any] = None,
+        approver: Optional[Callable[[str], bool]] = None,
     ) -> str:
         """Executa o prompt no Claude, repassando o progresso das ferramentas."""
         got_lock = await self.acquire_lock(timeout_sec=5.0)
@@ -393,6 +395,8 @@ class ClaudeRunner:
                 self.session_file_path(session_key),
                 extra_system=SLACK_FORMAT_INSTRUCTION,
                 on_event=progress,
+                approver=approver,
+                channel="slack",
             )
         finally:
             self.release_lock()
@@ -470,7 +474,8 @@ class SlackBridgeListener:
         self.app_token = app_token
         self.bot_token = bot_token
         self.runner = runner
-        self.antonio_user_ids = antonio_user_ids or set(DEFAULT_ANTONIO_SLACK_IDS)
+        self.antonio_user_ids = set(antonio_user_ids or ())
+        self.gate = ApprovalGate(ttl=claude_engine.APPROVAL_TTL_SEC)
         self.approval_manager = approval_manager or ApprovalManager()
         self.bot_user_id = ""
         self._channel_names: Dict[str, str] = {}
@@ -671,6 +676,10 @@ class SlackBridgeListener:
         ts = str(event.get("ts") or "")
         thread_ts = event.get("thread_ts") or ts
 
+        if not is_authorized_slack_user(user, self.antonio_user_ids):
+            logger.warning(f"Mensagem ignorada de usuário Slack não autorizado: {user}")
+            return
+
         # Mapeamento determinístico de sessão (Decisão 51)
         if channel_id.startswith("D"):
             session_key = session_id_for_im(user)
@@ -746,17 +755,43 @@ class SlackBridgeListener:
         streamer = ThreadProgressStreamer(self, channel_id, head_ts, interval=1.5)
         await streamer.start()
 
+        loop = asyncio.get_running_loop()
+
+        def approver(command: str) -> bool:
+            return self.gate.request(command, lambda action_id, text: asyncio.run_coroutine_threadsafe(
+                self.send_approval_card(channel_id, action_id, text), loop).result(60))
+
         try:
             reply = await self.runner.run_prompt(
                 session_key,
                 raw_text,
                 on_event=streamer.emit,
+                approver=approver,
             )
         finally:
             await streamer.close()
 
         # 3. Resposta Executiva Final Fora da Thread (no canal/DM principal)
         await self.post_message(channel_id, reply)
+
+    async def send_approval_card(self, channel_id: str, action_id: str, command: str) -> bool:
+        """Post the plain-language summary, the exact command and the buttons."""
+        summary, marker, exact = command.partition(alfred_tools.COMMAND_MARKER)
+        if not marker:
+            return False
+        # Otherwise Slack renders <...> as links or mentions instead of showing it.
+        exact = exact.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        # Slack caps a block at 3000 characters and a fence would be broken by ```.
+        if len(summary) > 3000 or len(exact) > 2800 or "```" in exact:
+            return False
+        blocks = render_approval_card(action_id, "Alfred", "Ação que exige aprovação", exact,
+                                      ttl=int(self.gate.ttl))
+        blocks.insert(1, {"type": "section", "text": {"type": "plain_text", "text": summary}})
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post("https://slack.com/api/chat.postMessage", headers=self._headers_bot(),
+                                     json={"channel": channel_id, "text": "Aprovação necessária",
+                                           "blocks": blocks})
+            return bool(resp.status_code == 200 and resp.json().get("ok"))
 
     async def handle_interactive_event(self, payload: Dict[str, Any]) -> None:
         """Trata interações de botões Block Kit para aprovação remota em 1 toque."""
@@ -800,22 +835,17 @@ class SlackBridgeListener:
         decision = "approved" if action_id_raw.startswith("approve_") else "rejected"
         logger.info(f"Ação {target_action_id} decidida como '{decision}' pelo usuário {user_id}")
 
+        if self.gate.resolve(target_action_id, decision):
+            label = "✅ Autorizado" if decision == "approved" else "🛑 Cancelado"
+            original = (payload.get("message") or {}).get("blocks") or []
+            await self.update_message(channel_id, message_ts, label, blocks=[
+                b for b in original if b.get("type") != "actions"
+            ] + [{"type": "section", "text": {"type": "mrkdwn", "text": label}}])
+            return
+
         resolved = self.approval_manager.resolve_action(target_action_id, decision, user_id)
         if not resolved:
-            dummy_action = {
-                "action_id": target_action_id,
-                "command": "uptime",
-                "agent_name": "Alfred",
-                "action_title": "Ação Interativa",
-                "details": "",
-            }
-            updated_blocks = render_resolved_card(dummy_action, decision)
-            await self.update_message(
-                channel_id=channel_id,
-                ts=message_ts,
-                text=f"Ação processada: {decision}",
-                blocks=updated_blocks,
-            )
+            await self.update_message(channel_id, message_ts, "⏳ Expirado; nada foi executado.", blocks=[])
             return
 
         if resolved.get("status") == "expired":
@@ -912,6 +942,7 @@ async def main():
         app_token=config["app_token"],
         bot_token=config["bot_token"],
         runner=runner,
+        antonio_user_ids=config["antonio_user_ids"],
     )
 
     loop = asyncio.get_running_loop()

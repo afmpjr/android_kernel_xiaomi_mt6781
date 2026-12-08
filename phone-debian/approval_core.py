@@ -3,7 +3,9 @@ Suporta Slack Block Kit e Telegram Inline Keyboards com gerenciamento de estado 
 """
 
 import logging
+import secrets
 import subprocess
+import threading
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -87,6 +89,39 @@ class ApprovalManager:
     def clear(self) -> None:
         """Limpa registros de ações."""
         self._actions.clear()
+
+
+class ApprovalGate:
+    """Blocks a tool call until its single-use button is pressed. Fails closed."""
+
+    def __init__(self, ttl: float = 300):
+        self.ttl = ttl
+        self._pending: Dict[str, list] = {}
+        self._lock = threading.Lock()
+
+    def request(self, command: str, send_card) -> bool:
+        """send_card(action_id, command) must return truthy once the card is shown."""
+        action_id = secrets.token_hex(8)
+        slot = [threading.Event(), False]
+        with self._lock:
+            self._pending[action_id] = slot
+        try:
+            if not send_card(action_id, command):
+                return False
+            slot[0].wait(self.ttl)
+            return slot[1]
+        finally:
+            with self._lock:
+                self._pending.pop(action_id, None)
+
+    def resolve(self, action_id: str, decision: str) -> bool:
+        with self._lock:
+            slot = self._pending.pop(action_id, None)
+        if not slot:
+            return False
+        slot[1] = decision == "approved"
+        slot[0].set()
+        return True
 
 
 def execute_command_safely(command: str, timeout: int = 60) -> Tuple[int, str, str]:

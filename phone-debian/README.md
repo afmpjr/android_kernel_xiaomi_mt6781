@@ -38,3 +38,31 @@
 - **Marble / Monitor / MOTD:** `setup-marble-xiaomi.sh`, `verify-marble-xiaomi.sh`, `stop-marble-xiaomi.sh`, `setup-ai-gateways-and-monitor-xiaomi.sh`, `verify-ai-gateways-xiaomi.sh`, `stop-ai-gateways-keep-monitor.sh`, `10-xiaomi-status`, `install-xiaomi-motd.sh`, `verify-xiaomi-motd.sh`.
 - **Android Host / Energia / Firewall / Updates:** `tune-android-server.sh` (desativa BT/NFC, ambient display, animações e 30 pacotes não essenciais no host LineageOS preservando Wi-Fi/NetworkStack/Telephony/MediaProvider), `98-fleur-battery-guard.sh` + `install-battery-guard.sh` (daemon Magisk `service.d` com histerese `60%–80%` via `/sys/class/power_supply/battery/charging_enabled`), `fleur-firewall.sh` + `install-fleur-firewall.sh` (chains `FLEUR-LAN-GUARD`/`FLEUR-LAN6-GUARD` em `INPUT` e `DOCKER-USER` liberando `wlan0` só para `192.168.1.61` e resgate SSH `:2222` por chave na sub-rede LAN), `xiaomi-update-watch.sh` + `install-xiaomi-update-watch.sh` (vigia semanal de atualizações APT/Claude/AGY/Docker com alerta no Telegram, zero auto-upgrade).
 - **Alfred, `kaneo-dispatch` & `asv` no Xiaomi:** `setup-alfred-cli-xiaomi.sh` (sincroniza `AGENTS.md`, 22 perfis `~/.claude/agents/`, `ai-memory/`, `scripts/` e `kaneo` CLI), `setup-alfred-app-xiaomi.sh` (build `arm64` enxuto `alfred-assistant` `:8030` + `alfred-llm-router` `:8031` sem `data/models` 2.6 GB), `install-alfred-routes-xiaomi.sh` (`https://alfred.dev.localhost` e público `/menu` via `rent.scalarup.com`), `alfred-telegram-bridge.py` (`typing` + recibo imediato + `360s`) + `start-alfred-bridges-xiaomi.sh` + `install-alfred-bridges-xiaomi.sh` (`alfred-telegram-bridge` e `alfred-slack-bridge` em `/root` chamando `agy`), `setup-kaneo-dispatch-xiaomi.sh` + `start-kaneo-dispatch-xiaomi.sh` (espelha repositórios em `/data/local/projects`, configura `mem-guard`, `finops_quota_collector` + `token-watch` + `kaneo-dispatch --watch --interval 60`), `setup-asv-xiaomi.sh` (instala `asv` e sincroniza `/data/local/ai-session-vault`), `setup-dev-toolchain-xiaomi.sh` (`make`, `libatomic1`, `Node v26.13.1`, `npm 11.20.0`, `Bun 1.4.2`).
+
+## Alfred access and approvals (ALF-43)
+
+Claude has no shell or file tool of its own. Every action goes through `alfred_tools.py`
+(an MCP server inside the bridge), classified by `alfred_policy.py`:
+
+- **Runs directly:** recognised read-only commands (system, Docker ps/logs, git reads,
+  Android host reads through `nsenter -t 1`), web search, kaneo read/create/comment
+  without assignee, status or `@mention`, and writes under `/tmp/alfred-work`.
+- **Needs Antonio's button** (5 minutes, fails closed): everything else, including any
+  write elsewhere, container changes, git commit/push/merge/pull, kaneo dispatch/assign/move,
+  `curl`, shell expansions and globs.
+- **Refused:** reading secret files, process environments and private Android app data.
+
+The card restates, in Portuguese, the action, target, effect and whether it can be undone
+(from fixed rules in `alfred_policy.describe`), then Claude's own understanding and declared
+origin, the content read earlier in that message, and the exact command. A call that needs
+approval without `understanding` and `origin` is refused. The declared origin is Claude's
+word; the list of content read is observed by the bridge.
+
+Slack accepts only the IDs in `ANTONIO_USER_IDS` (`slack.env`); empty means nobody.
+Audit: `/var/log/alfred-audit.log` (JSON lines).
+
+Residual risk: web pages, logs and cards can carry injected instructions. They cannot
+perform a gated action without the button, but can influence what is read, searched on
+the web or written to kaneo. An approved command runs as root without a sandbox, so it
+can reach anything, including the API key: read it before approving. Output redaction is
+pattern based and is not a guarantee.

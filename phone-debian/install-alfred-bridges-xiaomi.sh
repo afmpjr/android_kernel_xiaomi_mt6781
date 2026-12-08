@@ -9,7 +9,7 @@ rsync -a /home/afmpjr/.config/alfred/telegram.env /home/afmpjr/.config/alfred/sl
 ssh "${SSH_HOST}" 'chown -R 0:0 /root/.config/alfred && chmod 700 /root/.config/alfred && chmod 600 /root/.config/alfred/telegram.env /root/.config/alfred/slack.env'
 
 echo "=== 2. Installing bridge scripts and /usr/local/sbin/start-alfred-bridges.sh on Xiaomi ==="
-BRIDGE_FILES=(alfred-telegram-bridge.py alfred-slack-bridge.py alfred_claude_engine.py approval_core.py)
+BRIDGE_FILES=(alfred-telegram-bridge.py alfred-slack-bridge.py alfred_claude_engine.py approval_core.py alfred_policy.py alfred_tools.py)
 for f in "${BRIDGE_FILES[@]}"; do
   scp -q "${DIR}/${f}" "${SSH_HOST}:/data/local/srv/alfred/scripts/${f}"
 done
