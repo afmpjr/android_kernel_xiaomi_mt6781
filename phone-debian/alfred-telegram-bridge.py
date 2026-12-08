@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Alfred Telegram Bridge (Decisão 51)
-Ponte resiliente e desacoplada entre o Telegram e o Antigravity CLI (agy).
+Ponte resiliente e desacoplada entre o Telegram e o Claude Code (API da Anthropic).
 Executa polling do Telegram e canaliza mensagens de Antonio para uma sessão persistida do Alfred.
 """
 
@@ -10,19 +10,18 @@ import time
 import json
 import logging
 import signal
-import shutil
 import urllib.request
 import urllib.parse
 import urllib.error
-import subprocess
 import threading
-from typing import Optional, Tuple, List
+from typing import Optional, List
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import alfred_claude_engine as claude_engine  # noqa: E402
 
 # Configurações de Caminhos e Defaults
 CONFIG_FILE = os.path.expanduser("~/.config/alfred/telegram.env")
-SESSION_FILE_DEFAULT = os.path.expanduser("~/.config/alfred/telegram_agy_session.id")
-AGY_BIN_FALLBACK = os.path.expanduser("~/.local/share/mise/installs/agy/latest/agy")
-AGY_TIMEOUT_SEC = int(os.getenv("AGY_TIMEOUT_SEC", "360"))
+SESSION_FILE_DEFAULT = os.path.expanduser("~/.config/alfred/telegram_claude_session.id")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -50,8 +49,7 @@ def load_config() -> dict:
     # Fallbacks com variaveis de ambiente se disponiveis
     bot_token = config.get("TELEGRAM_BOT_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("MENU_BOT_TOKEN")
     allowed_chat_id = config.get("ALLOWED_CHAT_ID") or os.getenv("ALLOWED_CHAT_ID") or os.getenv("MENU_OWNER_ID")
-    session_file = config.get("AGY_SESSION_FILE") or SESSION_FILE_DEFAULT
-    persona = config.get("AGY_PERSONA", "/alfred")
+    session_file = config.get("CLAUDE_SESSION_FILE") or SESSION_FILE_DEFAULT
 
     if not bot_token:
         logger.critical("TELEGRAM_BOT_TOKEN nao configurado!")
@@ -70,17 +68,7 @@ def load_config() -> dict:
         "bot_token": bot_token,
         "allowed_chat_id": allowed_chat_id_int,
         "session_file": session_file,
-        "persona": persona,
     }
-
-
-def find_agy_binary() -> str:
-    path = shutil.which("agy")
-    if path and os.path.exists(path):
-        return path
-    if os.path.exists(AGY_BIN_FALLBACK):
-        return AGY_BIN_FALLBACK
-    raise FileNotFoundError("Binario 'agy' nao encontrado no PATH nem no fallback.")
 
 
 class TelegramAPI:
@@ -108,6 +96,9 @@ class TelegramAPI:
                 return None
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="replace")
+            if e.code == 400 and "can't parse entities" in err_body:
+                logger.warning(f"Markdown rejeitado em {method}; reenviando como texto puro.")
+                return None
             logger.error(f"HTTPError {e.code} ao chamar {method}: {err_body}")
             return None
         except Exception as e:
@@ -187,113 +178,12 @@ class TelegramAPI:
         return chunks
 
 
-class AGYRunner:
-    def __init__(self, session_file: str, persona: str):
-        self.session_file = session_file
-        self.persona = persona
-        self.agy_bin = find_agy_binary()
-        logger.info(f"AGY runner inicializado com binario: {self.agy_bin}")
-
-    def get_saved_session(self) -> Optional[str]:
-        if os.path.exists(self.session_file):
-            try:
-                with open(self.session_file, "r", encoding="utf-8") as f:
-                    sid = f.read().strip()
-                    if sid:
-                        return sid
-            except Exception as e:
-                logger.error(f"Erro ao ler session id: {e}")
-        return None
-
-    def save_session(self, session_id: str) -> None:
-        try:
-            os.makedirs(os.path.dirname(self.session_file), exist_ok=True)
-            with open(self.session_file, "w", encoding="utf-8") as f:
-                f.write(session_id.strip())
-            logger.info(f"Sessao AGY persistida: {session_id}")
-        except Exception as e:
-            logger.error(f"Erro ao salvar session id: {e}")
-
-    def reset_session(self) -> None:
-        if os.path.exists(self.session_file):
-            try:
-                os.remove(self.session_file)
-                logger.info("Arquivo de sessao AGY removido.")
-            except Exception as e:
-                logger.error(f"Erro ao remover arquivo de sessao: {e}")
-
-    def ask(self, prompt: str) -> str:
-        session_id = self.get_saved_session()
-        cmd = [self.agy_bin]
-
-        if session_id:
-            cmd.extend(["--conversation", session_id, "-p", prompt, "--output-format", "json", "--dangerously-skip-permissions"])
-        else:
-            initial_prompt = f"{self.persona} {prompt}"
-            cmd.extend(["-p", initial_prompt, "--output-format", "json", "--dangerously-skip-permissions"])
-
-        logger.info(f"Executando agy (sessao={session_id or 'nova'})...")
-
-        try:
-            proc = subprocess.run(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=AGY_TIMEOUT_SEC,
-                check=False,
-            )
-            raw_stdout = proc.stdout.strip()
-            raw_stderr = proc.stderr.strip()
-
-            if proc.returncode != 0:
-                logger.error(f"agy retornou codigo {proc.returncode}. Stderr: {raw_stderr}")
-                if raw_stdout:
-                    return f"⚠️ [Aviso do Sistema]: {raw_stdout}\n{raw_stderr}"
-                return f"❌ Erro ao invocar o Alfred (AGY code {proc.returncode}):\n{raw_stderr[:500]}"
-
-            # Tenta interpretar saída JSON para extrair resposta e session_id
-            response_text = ""
-            try:
-                data = json.loads(raw_stdout)
-                # Extração de conversation ID se presente
-                new_sid = data.get("conversationId") or data.get("conversation_id") or data.get("sessionId")
-                if new_sid and new_sid != session_id:
-                    self.save_session(new_sid)
-
-                response_text = (
-                    data.get("response")
-                    or data.get("content")
-                    or data.get("text")
-                    or data.get("output")
-                    or data.get("result")
-                    or ""
-                )
-                if not response_text and isinstance(data, dict):
-                    # Se não houver campo padrão, verificar campos de mensagem
-                    response_text = json.dumps(data, indent=2, ensure_ascii=False)
-            except json.JSONDecodeError:
-                # Saída em texto puro
-                response_text = raw_stdout
-
-            if not response_text:
-                response_text = raw_stdout or "*(Alfred concluiu a ação silenciosamente sem saída de texto)*"
-
-            return response_text
-
-        except subprocess.TimeoutExpired:
-            logger.error(f"Timeout ao aguardar resposta do agy ({AGY_TIMEOUT_SEC}s)")
-            return f"⏱️ *Tempo limite excedido:* O processamento da solicitação pelo Alfred demorou mais de {AGY_TIMEOUT_SEC // 60} minutos."
-        except Exception as e:
-            logger.exception("Falha inesperada ao executar o agy")
-            return f"❌ *Erro interno:* {str(e)}"
-
-
 class TelegramBridgeDaemon:
     def __init__(self):
         self.config = load_config()
         self.tg = TelegramAPI(self.config["bot_token"])
-        self.agy = AGYRunner(self.config["session_file"], self.config["persona"])
+        self.engine = claude_engine.ClaudeEngine()
+        self.session_file = self.config["session_file"]
         self.allowed_chat_id = self.config["allowed_chat_id"]
         self.running = True
         self.start_time = time.time()
@@ -302,7 +192,7 @@ class TelegramBridgeDaemon:
         cmd = text.strip().lower()
         if cmd == "/start":
             return (
-                "🎩 *Alfred Online via Antigravity (AGY)*\n\n"
+                "🎩 *Alfred Online via Claude*\n\n"
                 "Sessão persistida ativa e conectada ao host.\n"
                 "Comandos úteis:\n"
                 "• `/status` - Verifica status do serviço e sessão atual\n"
@@ -310,17 +200,19 @@ class TelegramBridgeDaemon:
                 "Como posso ajudar, senhor?"
             )
         elif cmd in ("/reset", "/new"):
-            self.agy.reset_session()
+            claude_engine.reset_session(self.session_file)
             return "🧹 *Sessão reiniciada com sucesso!*\nA próxima mensagem iniciará um novo contexto limpo com o Alfred."
         elif cmd == "/status":
             uptime_min = int((time.time() - self.start_time) // 60)
-            sid = self.agy.get_saved_session() or "Nenhuma (será iniciada no próximo comando)"
+            sid = claude_engine.read_session(self.session_file) or "Nenhuma (será iniciada no próximo comando)"
             return (
                 f"📊 *Status do Alfred Telegram Bridge*\n\n"
                 f"• *Status:* Operacional 🟢\n"
                 f"• *PID:* `{os.getpid()}`\n"
                 f"• *Uptime:* {uptime_min} minutos\n"
-                f"• *Sessão AGY:* `{sid}`\n"
+                f"• *Sessão:* `{sid}`\n"
+                f"• *Modelo:* `{self.engine.model}`\n"
+                f"• *Gasto hoje:* US$ {self.engine.spent_today():.2f} de {self.engine.per_day:.2f}\n"
                 f"• *Chat Permitido:* `{self.allowed_chat_id}`"
             )
         return None
@@ -359,8 +251,7 @@ class TelegramBridgeDaemon:
         typing_thread.start()
 
         try:
-            # Invoca o AGY
-            response = self.agy.ask(text)
+            response = self.engine.ask(text, self.session_file)
         finally:
             stop_typing.set()
 
