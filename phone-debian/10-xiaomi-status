@@ -239,13 +239,29 @@ def fmt_age(then_utc: dt.datetime) -> str:
     return f"{days}d"
 
 
+def rent_backups_by_mtime() -> list[tuple[float, str, os.stat_result]]:
+    """Stat each rent backup once, oldest first.
+
+    A file removed between the glob and the stat (e.g. rotation during the
+    MOTD render) is skipped instead of raising FileNotFoundError.
+    """
+    entries: list[tuple[float, str, os.stat_result]] = []
+    for path in glob.glob(RENT_BACKUP_GLOB):
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        entries.append((st.st_mtime, path, st))
+    entries.sort(key=lambda e: e[0])
+    return entries
+
+
 def get_backups() -> list[tuple[bool, str, str]]:
     out: list[tuple[bool, str, str]] = []
 
-    rent_files = sorted(glob.glob(RENT_BACKUP_GLOB), key=os.path.getmtime)
+    rent_files = rent_backups_by_mtime()
     if rent_files:
-        latest = Path(rent_files[-1])
-        st = latest.stat()
+        _, _, st = rent_files[-1]
         mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc)
         out.append((True, "rent", f"{mtime:%d/%m %H:%M} ({fmt_size(st.st_size)} · há {fmt_age(mtime)})"))
     else:
