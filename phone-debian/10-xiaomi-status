@@ -1,0 +1,482 @@
+#!/usr/bin/env python3
+"""Dynamic high-contrast SSH MOTD cockpit for Xiaomi fleur (Debian 12 arm64)."""
+
+from __future__ import annotations
+
+import datetime as dt
+import glob
+import os
+import re
+import subprocess
+from pathlib import Path
+
+RESET = "\033[0m"
+BOLD = "\033[1m"
+CYAN = "\033[38;5;45m"
+SOFT_CYAN = "\033[38;5;81m"
+BLUE = "\033[38;5;117m"
+SLATE = "\033[38;5;242m"
+MUTED = "\033[38;5;247m"
+LIGHT = "\033[38;5;252m"
+WHITE = "\033[97m"
+GREEN = "\033[38;5;78m"
+YELLOW = "\033[38;5;221m"
+RED = "\033[38;5;203m"
+
+ANSI_RE = re.compile(r"\033\[[0-9;]*m")
+WIDTH = 78  # inner visible content width inside │ ... │ (total 82 cols with indent+borders)
+
+STACK_META = {
+    "rent": ("https://rent.scalarup.com", "público", 0),
+    "wa-links": ("https://wa-links.dev.localhost", "evolution", 1),
+    "edge": ("https://analytics.dev.localhost", "traefik · cf", 2),
+    "kaneo": ("https://tasks.dev.localhost", "kanban", 3),
+    "alfred": ("https://alfred.dev.localhost", "tg · slack · /menu", 4),
+    "marble": ("https://marble.dev.localhost", "api :8011", 5),
+    "monitor": ("telegram · alerts", "24/7", 6),
+}
+
+INIT_PATTERNS = ("-db-init-", "-db-migrate-", "-migrate-", "-init-")
+RENT_BACKUP_GLOB = "/data/local/srv/rent/backups/*.sql.gz"
+KANEO_BACKUP_STAMP = "/data/local/srv/kaneo/.last-backup"
+USB_SUPPLY_PATHS = (
+    "/sys/class/power_supply/usb/present",
+    "/sys/class/power_supply/usb/online",
+    "/sys/class/power_supply/ac/online",
+    "/sys/class/power_supply/charger/online",
+)
+
+
+def read_text(path: str) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="ignore").strip()
+    except OSError:
+        return ""
+
+
+def vlen(text: str) -> int:
+    return len(ANSI_RE.sub("", text))
+
+
+def box_line(content: str) -> str:
+    pad = max(0, WIDTH - 2 - vlen(content))
+    return f"  {SLATE}│{RESET} {content}{' ' * pad} {SLATE}│{RESET}"
+
+
+def section_rule(title: str, badge_plain: str = "", badge_colored: str = "") -> str:
+    if badge_plain:
+        prefix = f"─ {BOLD}{SOFT_CYAN}{title}{RESET} {LIGHT}({badge_colored}{LIGHT}){RESET}{SLATE} "
+        vis = 2 + len(title) + 3 + len(badge_plain) + 1
+    else:
+        prefix = f"─ {BOLD}{SOFT_CYAN}{title}{RESET}{SLATE} "
+        vis = 2 + len(title) + 1
+    rem = max(1, WIDTH - vis)
+    return f"  {SLATE}├{prefix}{'─' * rem}┤{RESET}"
+
+
+def gauge(pct: int, width: int = 10, color: str = GREEN) -> str:
+    clamped = max(0, min(100, pct))
+    filled = round((clamped / 100.0) * width)
+    empty = width - filled
+    return f"{color}{'━' * filled}{SLATE}{'─' * empty}{RESET}"
+
+
+def get_ip() -> str:
+    try:
+        out = subprocess.check_output(
+            ["ip", "-4", "-o", "addr", "show", "dev", "wlan0"],
+            text=True,
+            timeout=1.5,
+            stderr=subprocess.DEVNULL,
+        )
+        m = re.search(r"inet (\d+\.\d+\.\d+\.\d+)/", out)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return "192.168.1.36"
+
+
+def get_uptime() -> str:
+    raw = read_text("/proc/uptime").split()
+    if not raw:
+        return "?"
+    secs = int(float(raw[0]))
+    days, rem = divmod(secs, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins = rem // 60
+    parts = []
+    if days:
+        parts.append(f"{days}d")
+    if hours or days:
+        parts.append(f"{hours}h")
+    parts.append(f"{mins}m")
+    return " ".join(parts)
+
+
+def get_mem() -> tuple[float, float, float, int, float, float, int]:
+    info: dict[str, int] = {}
+    for line in read_text("/proc/meminfo").splitlines():
+        k, _, rest = line.partition(":")
+        vals = rest.strip().split()
+        if vals and vals[0].isdigit():
+            info[k] = int(vals[0])
+    total_k = info.get("MemTotal", 0)
+    avail_k = info.get("MemAvailable", info.get("MemFree", 0))
+    used_k = max(total_k - avail_k, 0)
+    mem_pct = int(round((used_k / total_k) * 100)) if total_k else 0
+
+    swap_t = info.get("SwapTotal", 0)
+    swap_f = info.get("SwapFree", 0)
+    swap_u = max(swap_t - swap_f, 0)
+    swap_pct = int(round((swap_u / swap_t) * 100)) if swap_t else 0
+
+    gib = 1024 * 1024
+    return (
+        total_k / gib,
+        used_k / gib,
+        avail_k / gib,
+        mem_pct,
+        swap_t / gib,
+        swap_u / gib,
+        swap_pct,
+    )
+
+
+def get_disk(path: str) -> tuple[float, float, float, int]:
+    st = os.statvfs(path)
+    total = st.f_blocks * st.f_frsize
+    avail = st.f_bavail * st.f_frsize
+    used = total - (st.f_bfree * st.f_frsize)
+    gib = 1024**3
+    pct = int(round((used / total) * 100)) if total else 0
+    return total / gib, used / gib, avail / gib, pct
+
+
+def norm_stack(project: str, name: str) -> str:
+    p = (project or "").strip()
+    if p.startswith("rent"):
+        return "rent"
+    if p.startswith("wa-links"):
+        return "wa-links"
+    if p.startswith("edge"):
+        return "edge"
+    if p.startswith("kaneo"):
+        return "kaneo"
+    if p.startswith("marble"):
+        return "marble"
+    if p.startswith("ai-gateways"):
+        return "monitor"
+    if p:
+        return p.removesuffix("-xiaomi")
+    return name.split("-", 1)[0]
+
+
+def get_docker() -> tuple[int, list[str], dict[str, list[tuple[str, bool]]]]:
+    try:
+        out = subprocess.check_output(
+            [
+                "docker",
+                "ps",
+                "-a",
+                "--format",
+                '{{.Names}}\t{{.Status}}\t{{.Label "com.docker.compose.project"}}',
+            ],
+            text=True,
+            timeout=2.5,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        return 0, ["docker daemon indisponível"], {}
+
+    stacks: dict[str, list[tuple[str, bool]]] = {}
+    problems: list[str] = []
+    running_total = 0
+
+    for line in out.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        name = parts[0]
+        status = parts[1] if len(parts) > 1 else ""
+        project = parts[2] if len(parts) > 2 else ""
+
+        is_init = any(pat in name for pat in INIT_PATTERNS)
+        if is_init and status.startswith("Exited (0)"):
+            continue
+
+        up = status.startswith("Up")
+        unhealthy = "(unhealthy)" in status
+        healthy_up = up and not unhealthy
+        if up:
+            running_total += 1
+        if not up or unhealthy:
+            problems.append(f"{name} ({status})")
+
+        stack = norm_stack(project, name)
+        stacks.setdefault(stack, []).append((name, healthy_up))
+
+    return running_total, problems, stacks
+
+
+def fmt_size(num_bytes: int) -> str:
+    if num_bytes >= 1024 * 1024:
+        return f"{num_bytes / (1024 * 1024):.1f}M"
+    if num_bytes >= 1024:
+        return f"{num_bytes / 1024:.0f}K"
+    return f"{num_bytes}B"
+
+
+def fmt_age(then_utc: dt.datetime) -> str:
+    delta = dt.datetime.now(dt.timezone.utc) - then_utc
+    mins = max(0, int(delta.total_seconds() // 60))
+    if mins < 60:
+        return f"{mins}m"
+    hours = mins // 60
+    if hours < 24:
+        return f"{hours}h"
+    days = hours // 24
+    return f"{days}d"
+
+
+def get_backups() -> list[tuple[bool, str, str]]:
+    out: list[tuple[bool, str, str]] = []
+
+    rent_files = sorted(glob.glob(RENT_BACKUP_GLOB), key=os.path.getmtime)
+    if rent_files:
+        latest = Path(rent_files[-1])
+        st = latest.stat()
+        mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc)
+        out.append((True, "rent", f"{mtime:%d/%m %H:%M} ({fmt_size(st.st_size)} · há {fmt_age(mtime)})"))
+    else:
+        out.append((False, "rent", "sem backup local"))
+
+    kaneo_stamp = read_text(KANEO_BACKUP_STAMP)
+    if kaneo_stamp:
+        parts = kaneo_stamp.split()
+        raw_ts = parts[0]
+        size = parts[1] if len(parts) > 1 else ""
+        try:
+            parsed = dt.datetime.strptime(raw_ts, "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
+            info = f"{parsed:%d/%m %H:%M} ({size} · há {fmt_age(parsed)})" if size else f"{parsed:%d/%m %H:%M}"
+            out.append((True, "kaneo", info))
+        except ValueError:
+            out.append((True, "kaneo", kaneo_stamp))
+    else:
+        out.append((False, "kaneo", "sem registro"))
+
+    return out
+
+
+def get_last_login() -> str:
+    try:
+        out = subprocess.check_output(
+            ["lastlog", "-u", "root"],
+            text=True,
+            timeout=1.5,
+            stderr=subprocess.DEVNULL,
+        )
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        if len(lines) >= 2:
+            cols = lines[1].split()
+            # Format: root pts/28 127.0.0.1 Sun Dec 6 20:48:10 +0000 2026
+            if len(cols) >= 9 and cols[1] != "**Never":
+                src = cols[2]
+                ts_str = " ".join(cols[3:8])
+                try:
+                    parsed = dt.datetime.strptime(ts_str, "%a %b %d %H:%M:%S %z")
+                    return f"{parsed:%d/%m %H:%M} UTC · {src}"
+                except ValueError:
+                    return f"{' '.join(cols[4:7])} · {src}"
+    except Exception:
+        pass
+    return "sessão inicial"
+
+
+def thresh_color(val: float, warn: float, crit: float, reverse: bool = False) -> str:
+    if reverse:
+        if val <= crit:
+            return RED
+        if val <= warn:
+            return YELLOW
+        return GREEN
+    if val >= crit:
+        return RED
+    if val >= warn:
+        return YELLOW
+    return GREEN
+
+
+def battery_display(
+    bat_status: str,
+    bat_cap: int,
+    usb_present: bool,
+    input_suspend: bool,
+    charging_disabled: bool,
+) -> tuple[str, str, str | None]:
+    """Return (ansi_color, label, alert_msg) recognising battery-guard pause."""
+    is_not_charging = bat_status.lower() in ("discharging", "not charging")
+    guard_paused = usb_present and (input_suspend or charging_disabled)
+    if is_not_charging and guard_paused and bat_cap >= 50:
+        return GREEN, "USB (guard)", None
+    if is_not_charging and bat_cap < 30:
+        return RED, bat_status, f"Bateria em {bat_cap}%"
+    if is_not_charging:
+        return YELLOW, bat_status, None
+    return GREEN, bat_status, None
+
+
+def main() -> None:
+    ip_addr = get_ip()
+    up_str = get_uptime()
+    kernel = os.uname().release.replace("-fleur-docker+", "+fleur")
+    cores = os.cpu_count() or 8
+    load_parts = read_text("/proc/loadavg").split()[:3]
+    load1 = float(load_parts[0]) if load_parts else 0.0
+    load_c = thresh_color(load1, warn=float(cores), crit=float(cores) * 1.5)
+
+    mem_t, mem_u, mem_a, mem_pct, swap_t, swap_u, swap_pct = get_mem()
+    dock_t, dock_u, dock_a, dock_pct = get_disk("/var/lib/docker")
+    data_t, data_u, data_a, data_pct = get_disk("/")
+
+    bat_status = read_text("/sys/class/power_supply/battery/status") or "?"
+    bat_cap_raw = read_text("/sys/class/power_supply/battery/capacity")
+    bat_cap = int(bat_cap_raw) if bat_cap_raw.isdigit() else 0
+    bat_temp_raw = read_text("/sys/class/power_supply/battery/temp")
+    bat_temp = (int(bat_temp_raw) / 10.0) if bat_temp_raw.isdigit() else 0.0
+    usb_present = any(read_text(p) == "1" for p in USB_SUPPLY_PATHS)
+    input_suspend = read_text("/sys/class/power_supply/battery/input_suspend") == "1"
+    charging_disabled = read_text("/sys/class/power_supply/battery/charging_enabled") == "0"
+
+    running_total, problems, stacks = get_docker()
+    backups = get_backups()
+    last_login = get_last_login()
+
+    alerts: list[str] = list(problems)
+    if mem_a < 0.7:
+        alerts.append(f"RAM livre baixa ({mem_a:.2f} GiB)")
+    if dock_pct >= 85:
+        alerts.append(f"Disco Docker em {dock_pct}%")
+    if data_pct >= 85:
+        alerts.append(f"Disco /data em {data_pct}%")
+    if bat_temp >= 40.0:
+        alerts.append(f"Temp alta ({bat_temp:.1f} °C)")
+    bat_c, bat_label, bat_alert = battery_display(
+        bat_status, bat_cap, usb_present, input_suspend, charging_disabled
+    )
+    if bat_alert:
+        alerts.append(bat_alert)
+
+    mem_c = thresh_color(mem_a, warn=1.2, crit=0.7, reverse=True)
+    swap_c = thresh_color(swap_pct, warn=65, crit=85)
+    dock_c = thresh_color(dock_pct, warn=75, crit=85)
+    data_c = thresh_color(data_pct, warn=75, crit=85)
+    temp_c = thresh_color(bat_temp, warn=35.0, crit=40.0)
+
+    left_hdr = "XIAOMI SERVER (fleur)"
+    right_hdr = f"Debian 12 arm64 · up {up_str}"
+    hdr_dashes = max(2, WIDTH - len(left_hdr) - len(right_hdr) - 6)
+
+    print()
+    print(
+        f"  {SLATE}╭─ {BOLD}{CYAN}{left_hdr}{RESET} {SLATE}{'─' * hdr_dashes} "
+        f"{LIGHT}{right_hdr}{RESET} {SLATE}─╮{RESET}"
+    )
+
+    energy_txt = f"{bat_cap}% · {bat_label}"
+    pad_ip = " " * max(1, 18 - len(ip_addr))
+    pad_en = " " * max(1, 18 - len(energy_txt))
+    print(
+        box_line(
+            f"{SOFT_CYAN}IP{RESET}        {WHITE}{ip_addr}{RESET}{pad_ip}"
+            f"{SOFT_CYAN}Kernel{RESET}    {LIGHT}{kernel}{RESET}"
+        )
+    )
+    print(
+        box_line(
+            f"{SOFT_CYAN}Energia{RESET}   {bat_c}{energy_txt}{RESET}{pad_en}"
+            f"{SOFT_CYAN}Hardware{RESET}  {temp_c}{bat_temp:.1f}°C{RESET} {SLATE}·{RESET} "
+            f"{LIGHT}{cores} cores · load{RESET} {load_c}{load1:.2f}{RESET}"
+        )
+    )
+
+    ram_sz = f"{mem_u:.1f}/{mem_t:.1f} GiB"
+    swp_sz = f"{swap_u:.1f}/{swap_t:.1f} GiB"
+    dck_sz = f"{dock_u:.0f}/{dock_t:.0f} GiB"
+    dat_sz = f"{data_u:.0f}/{data_t:.0f} GiB"
+
+    print(section_rule("RECURSOS"))
+    print(
+        box_line(
+            f"{SOFT_CYAN}RAM{RESET}       {gauge(mem_pct, 10, mem_c)}  {mem_c}{mem_pct:>3}%{RESET}   "
+            f"{WHITE}{ram_sz:<14}{RESET} {LIGHT}({mem_a:.1f} GiB livre){RESET}"
+        )
+    )
+    print(
+        box_line(
+            f"{SOFT_CYAN}Swap{RESET}      {gauge(swap_pct, 10, swap_c)}  {swap_c}{swap_pct:>3}%{RESET}   "
+            f"{LIGHT}{swp_sz:<14}{RESET}"
+        )
+    )
+    print(
+        box_line(
+            f"{SOFT_CYAN}Docker{RESET}    {gauge(dock_pct, 10, dock_c)}  {dock_c}{dock_pct:>3}%{RESET}   "
+            f"{WHITE}{dck_sz:<14}{RESET} {LIGHT}({dock_a:.0f} GiB livres){RESET}"
+        )
+    )
+    print(
+        box_line(
+            f"{SOFT_CYAN}/data{RESET}     {gauge(data_pct, 10, data_c)}  {data_c}{data_pct:>3}%{RESET}   "
+            f"{WHITE}{dat_sz:<14}{RESET} {LIGHT}({data_a:.0f} GiB livres){RESET}"
+        )
+    )
+
+    fail_plain = "0 falhas" if not problems else f"{len(problems)} alerta(s)"
+    fail_colored = f"{GREEN}{fail_plain}{RESET}" if not problems else f"{RED}{fail_plain}{RESET}"
+    print(
+        section_rule(
+            "STACKS",
+            badge_plain=f"{running_total} up · {fail_plain}",
+            badge_colored=f"{running_total} up · {fail_colored}",
+        )
+    )
+
+    ordered = sorted(stacks.keys(), key=lambda s: (STACK_META.get(s, ("", "", 99))[2], s))
+    for s in ordered:
+        items = stacks[s]
+        ok_cnt = sum(1 for _, ok in items if ok)
+        tot_cnt = len(items)
+        all_ok = ok_cnt == tot_cnt
+        dot = f"{GREEN}●{RESET}" if all_ok else f"{RED}▲{RESET}"
+        cnt_c = GREEN if all_ok else RED
+        url, extra, _ = STACK_META.get(s, ("local", "", 99))
+        url_pad = " " * max(1, 33 - len(url))
+        if extra == "público":
+            extra_fmt = f"{GREEN}[público]{RESET}"
+        elif extra:
+            extra_fmt = f"{MUTED}{extra}{RESET}"
+        else:
+            extra_fmt = ""
+        cnt_str = f"{ok_cnt:>2}/{tot_cnt:<2}"
+        line = f"{dot} {WHITE}{s:<9}{RESET} {cnt_c}{cnt_str}{RESET}   {BLUE}{url}{RESET}{url_pad}{extra_fmt}"
+        print(box_line(line))
+
+    print(section_rule("BACKUPS & SESSÃO"))
+    b_cols = []
+    for ok, name, info in backups:
+        mark = f"{GREEN}✓{RESET}" if ok else f"{YELLOW}!{RESET}"
+        b_cols.append(f"{mark} {WHITE}{name:<5}{RESET} {LIGHT}{info}{RESET}")
+    print(box_line("   ".join(b_cols)))
+    print(box_line(f"{SOFT_CYAN}Login{RESET}     {LIGHT}{last_login}{RESET}"))
+
+    if alerts:
+        print(section_rule("ALERTAS"))
+        print(box_line(f"{RED}▲ {' ; '.join(alerts)}{RESET}"))
+
+    print(f"  {SLATE}╰{'─' * WIDTH}╯{RESET}")
+    print(f"   {MUTED}docker ps  ·  ls /data/local/srv  ·  free -h{RESET}")
+    print()
+
+
+if __name__ == "__main__":
+    main()
