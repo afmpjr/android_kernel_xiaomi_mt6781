@@ -37,6 +37,14 @@ STACK_META = {
 }
 
 INIT_PATTERNS = ("-db-init-", "-db-migrate-", "-migrate-", "-init-")
+RENT_BACKUP_GLOB = "/data/local/srv/rent/backups/*.sql.gz"
+KANEO_BACKUP_STAMP = "/data/local/srv/kaneo/.last-backup"
+USB_SUPPLY_PATHS = (
+    "/sys/class/power_supply/usb/present",
+    "/sys/class/power_supply/usb/online",
+    "/sys/class/power_supply/ac/online",
+    "/sys/class/power_supply/charger/online",
+)
 
 
 def read_text(path: str) -> str:
@@ -234,7 +242,7 @@ def fmt_age(then_utc: dt.datetime) -> str:
 def get_backups() -> list[tuple[bool, str, str]]:
     out: list[tuple[bool, str, str]] = []
 
-    rent_files = sorted(glob.glob("/data/local/srv/rent/backups/*.sql.gz"))
+    rent_files = sorted(glob.glob(RENT_BACKUP_GLOB), key=os.path.getmtime)
     if rent_files:
         latest = Path(rent_files[-1])
         st = latest.stat()
@@ -243,7 +251,7 @@ def get_backups() -> list[tuple[bool, str, str]]:
     else:
         out.append((False, "rent", "sem backup local"))
 
-    kaneo_stamp = read_text("/data/local/srv/kaneo/.last-backup")
+    kaneo_stamp = read_text(KANEO_BACKUP_STAMP)
     if kaneo_stamp:
         parts = kaneo_stamp.split()
         raw_ts = parts[0]
@@ -299,6 +307,25 @@ def thresh_color(val: float, warn: float, crit: float, reverse: bool = False) ->
     return GREEN
 
 
+def battery_display(
+    bat_status: str,
+    bat_cap: int,
+    usb_present: bool,
+    input_suspend: bool,
+    charging_disabled: bool,
+) -> tuple[str, str, str | None]:
+    """Return (ansi_color, label, alert_msg) recognising battery-guard pause."""
+    is_not_charging = bat_status.lower() in ("discharging", "not charging")
+    guard_paused = usb_present and (input_suspend or charging_disabled)
+    if is_not_charging and guard_paused and bat_cap >= 50:
+        return GREEN, "USB (guard)", None
+    if is_not_charging and bat_cap < 30:
+        return RED, bat_status, f"Bateria em {bat_cap}%"
+    if is_not_charging:
+        return YELLOW, bat_status, None
+    return GREEN, bat_status, None
+
+
 def main() -> None:
     ip_addr = get_ip()
     up_str = get_uptime()
@@ -317,6 +344,9 @@ def main() -> None:
     bat_cap = int(bat_cap_raw) if bat_cap_raw.isdigit() else 0
     bat_temp_raw = read_text("/sys/class/power_supply/battery/temp")
     bat_temp = (int(bat_temp_raw) / 10.0) if bat_temp_raw.isdigit() else 0.0
+    usb_present = any(read_text(p) == "1" for p in USB_SUPPLY_PATHS)
+    input_suspend = read_text("/sys/class/power_supply/battery/input_suspend") == "1"
+    charging_disabled = read_text("/sys/class/power_supply/battery/charging_enabled") == "0"
 
     running_total, problems, stacks = get_docker()
     backups = get_backups()
@@ -331,17 +361,17 @@ def main() -> None:
         alerts.append(f"Disco /data em {data_pct}%")
     if bat_temp >= 40.0:
         alerts.append(f"Temp alta ({bat_temp:.1f} °C)")
-    if bat_status.lower() == "discharging" and bat_cap < 30:
-        alerts.append(f"Bateria em {bat_cap}%")
+    bat_c, bat_label, bat_alert = battery_display(
+        bat_status, bat_cap, usb_present, input_suspend, charging_disabled
+    )
+    if bat_alert:
+        alerts.append(bat_alert)
 
     mem_c = thresh_color(mem_a, warn=1.2, crit=0.7, reverse=True)
     swap_c = thresh_color(swap_pct, warn=65, crit=85)
     dock_c = thresh_color(dock_pct, warn=75, crit=85)
     data_c = thresh_color(data_pct, warn=75, crit=85)
     temp_c = thresh_color(bat_temp, warn=35.0, crit=40.0)
-    bat_c = RED if (bat_status.lower() == "discharging" and bat_cap < 30) else (
-        YELLOW if bat_status.lower() == "discharging" else GREEN
-    )
 
     left_hdr = "XIAOMI SERVER (fleur)"
     right_hdr = f"Debian 12 arm64 · up {up_str}"
@@ -353,7 +383,7 @@ def main() -> None:
         f"{LIGHT}{right_hdr}{RESET} {SLATE}─╮{RESET}"
     )
 
-    energy_txt = f"{bat_cap}% · {bat_status}"
+    energy_txt = f"{bat_cap}% · {bat_label}"
     pad_ip = " " * max(1, 18 - len(ip_addr))
     pad_en = " " * max(1, 18 - len(energy_txt))
     print(
