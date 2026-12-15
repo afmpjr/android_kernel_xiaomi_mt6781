@@ -45,6 +45,9 @@ USB_SUPPLY_PATHS = (
     "/sys/class/power_supply/ac/online",
     "/sys/class/power_supply/charger/online",
 )
+# Carga mínima para tratar a pausa do battery-guard como normal; abaixo de LOW é alerta vermelho.
+BATTERY_GUARD_MIN_PCT = 50
+BATTERY_LOW_PCT = 30
 
 
 def read_text(path: str) -> str:
@@ -333,9 +336,9 @@ def battery_display(
     """Return (ansi_color, label, alert_msg) recognising battery-guard pause."""
     is_not_charging = bat_status.lower() in ("discharging", "not charging")
     guard_paused = usb_present and (input_suspend or charging_disabled)
-    if is_not_charging and guard_paused and bat_cap >= 50:
+    if is_not_charging and guard_paused and bat_cap >= BATTERY_GUARD_MIN_PCT:
         return GREEN, "USB (guard)", None
-    if is_not_charging and bat_cap < 30:
+    if is_not_charging and bat_cap < BATTERY_LOW_PCT:
         return RED, bat_status, f"Bateria em {bat_cap}%"
     if is_not_charging:
         return YELLOW, bat_status, None
