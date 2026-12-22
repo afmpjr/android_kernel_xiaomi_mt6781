@@ -1,13 +1,13 @@
 #!/system/bin/sh
 # Hysteresis battery guard for Xiaomi fleur (MT6781) 24/7 server:
-# keeps Li-Ion capacity between 60% and 80% to prevent swelling/wear from 100% float charging.
+# keeps Li-Ion capacity between 75% and 95% to prevent swelling/wear from 100% float charging.
 
 umask 022
 
 LOCK="/dev/.fleur-battery-guard.lock"
 BAT="/sys/class/power_supply/battery"
-HIGH=80
-LOW=60
+HIGH=95
+LOW=75
 
 # Single instance guard via mkdir atomic lock
 if ! mkdir "$LOCK" 2>/dev/null; then
