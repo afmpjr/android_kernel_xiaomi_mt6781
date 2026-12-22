@@ -103,7 +103,7 @@ class BatteryDisplayTest(unittest.TestCase):
             (motd.GREEN, "USB (guard)", None),
         )
         self.assertEqual(
-            motd.battery_display("Not charging", 80, True, True, False),
+            motd.battery_display("Not charging", 95, True, True, False),
             (motd.GREEN, "USB (guard)", None),
         )
 
