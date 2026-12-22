@@ -27,6 +27,7 @@
 
 ## 3. MOTD Cockpit & Prompt
 - Script dinâmico em `/etc/update-motd.d/10-xiaomi-status` ([10-xiaomi-status](10-xiaomi-status)), instalado via [install-xiaomi-motd.sh](install-xiaomi-motd.sh) e testado em PTY SSH real via [verify-xiaomi-motd.sh](verify-xiaomi-motd.sh).
+- Bateria no MOTD: a pausa do battery-guard aparece verde (`USB (guard)`) a partir de 70%; abaixo disso, descarregando, fica amarelo, e abaixo de 30% vermelho com alerta.
 - `PrintMotd no` e `PrintLastLog no` em `/etc/ssh/sshd_config.d/99-fleur.conf`; Starship (`/root/.config/starship.toml`) mapeia `localhost -> xiaomi` sem alterar o hostname do Android.
 
 ## 4. Índice dos Scripts (`phone-debian/`)

@@ -95,11 +95,11 @@ class BackupRaceTest(unittest.TestCase):
 class BatteryDisplayTest(unittest.TestCase):
     def test_usb_present_with_battery_guard_pause_is_green(self):
         self.assertEqual(
-            motd.battery_display("Discharging", 68, True, True, True),
+            motd.battery_display("Discharging", 88, True, True, True),
             (motd.GREEN, "USB (guard)", None),
         )
         self.assertEqual(
-            motd.battery_display("Discharging", 50, True, False, True),
+            motd.battery_display("Discharging", 70, True, False, True),
             (motd.GREEN, "USB (guard)", None),
         )
         self.assertEqual(
@@ -113,9 +113,9 @@ class BatteryDisplayTest(unittest.TestCase):
             motd.battery_display("Discharging", 68, False, True, True),
             (motd.YELLOW, "Discharging", None),
         )
-        # USB connected and paused, but dropped below 50% hysteresis floor
+        # USB connected and paused, but dropped below the 70% alert floor
         self.assertEqual(
-            motd.battery_display("Discharging", 49, True, True, True),
+            motd.battery_display("Discharging", 69, True, True, True),
             (motd.YELLOW, "Discharging", None),
         )
         # USB connected without guard pause, yet discharging

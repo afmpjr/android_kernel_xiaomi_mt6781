@@ -46,7 +46,7 @@ USB_SUPPLY_PATHS = (
     "/sys/class/power_supply/charger/online",
 )
 # Carga mínima para tratar a pausa do battery-guard como normal; abaixo de LOW é alerta vermelho.
-BATTERY_GUARD_MIN_PCT = 50
+BATTERY_GUARD_MIN_PCT = 70
 BATTERY_LOW_PCT = 30
 
 
